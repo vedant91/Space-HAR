@@ -58,6 +58,7 @@ checkpoint with no fields as the legacy contract (pose132, every frame).
 
 from __future__ import annotations
 
+
 import sys
 from collections import deque
 from pathlib import Path
