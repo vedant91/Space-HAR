@@ -139,5 +139,8 @@ class Transfer:
                     candidates[key] = max(confidence, candidates.get(key, 0))
         if len(candidates) == 1:
             self.last_event = t
+            # Never reuse frames from a confirmed movement at a longer time scale.
+            for history in self.history.values():
+                history.clear()
             return next(iter(candidates.items()))
         return None
