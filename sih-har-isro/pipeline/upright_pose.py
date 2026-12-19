@@ -286,6 +286,28 @@ class UprightPoseEstimator:
         self.last_world, self.last_mask = best_extra
         return best_feats
 
+    def consensus(self, frame_rgb, previous=None):
+        """Select a coherent body across roll hypotheses, all in original image axes."""
+        candidates = []
+        for angle in (0, 90, 180, 270):
+            pose, score, _ = self._try_angle(frame_rgb, angle, fitted=False)
+            if pose is not None and score >= .5 and np.isfinite(pose).all():
+                candidates.append(pose.reshape(33, 4))
+        if not candidates:
+            return None
+        data = np.stack(candidates)
+        # Prefer the intact hypothesis closest to the ensemble and recent pose.
+        # Averaging left/right swaps would collapse both arms into the chest.
+        body = data[:, _SCORE_LANDMARKS, :2]
+        scale = np.array([1, frame_rgb.shape[0] / frame_rgb.shape[1]])
+        center = np.median(body, axis=0)
+        cost = np.linalg.norm((body - center) * scale, axis=-1).mean(1)
+        cost += .06 * (1 - data[:, _SCORE_LANDMARKS, 3].mean(1))
+        if previous is not None:
+            reference = previous.reshape(33, 4)[list(_SCORE_LANDMARKS), :2]
+            cost += np.linalg.norm((body - reference) * scale, axis=-1).mean(1)
+        return data[cost.argmin()].reshape(-1)
+
     def reset(self) -> None:
         """Forget the working angle. Call between takes/sessions."""
         self._working_angle = 0.0

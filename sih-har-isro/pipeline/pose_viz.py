@@ -623,7 +623,8 @@ def render_side_panel(panel: np.ndarray, status: dict, pred_step: int, pred_conf
     view = panel[y0:y0 + view_h, 10:w - 10]
     scene_fn(view)
     cv2.rectangle(panel, (10, y0), (w - 11, y0 + view_h), (70, 60, 50), 1)
-    _text(panel, "3D POSE + OBJECTS", (20, y0 + 20), 0.45, (40, 200, 255), 1)
+    if not status.get("pose_views"):
+        _text(panel, "3D POSE + OBJECTS", (20, y0 + 20), 0.45, (40, 200, 255), 1)
 
     y = y0 + view_h + 12
     cur, nxt = status.get("current_step"), status.get("next_step")
@@ -720,3 +721,36 @@ if __name__ == "__main__":
                       1, 0.9, 15.0, 66.0, lambda v: v.__setitem__(slice(None), 40))
     assert panel.any()
     print("pose_viz self-checks passed")
+
+
+def render_pose_views(canvas, joints, measured=False):
+    """Orthographic views with a common scale, relative to the reference camera."""
+    canvas[:] = PANEL
+    h, w = canvas.shape[:2]
+    p = np.asarray(joints)
+    xyz = _with_virtual(p)
+    visibility = np.r_[p[:, 3], p[[L_HIP, R_HIP], 3].min(), p[[L_SH, R_SH], 3].min()]
+    seen = (visibility >= .5) & np.isfinite(xyz).all(axis=1)
+    _text(canvas, "Calibrated camera estimate" if measured else "Single-camera estimate",
+          (6, h - 5), .4, MUTED, 1)
+    h -= 20
+    if not seen.any():
+        _text(canvas, "Waiting for joint observations", (5, h // 2))
+        return
+    lo, hi = xyz[seen].min(0), xyz[seen].max(0)
+    relative = xyz - (lo + hi) / 2
+    scale = min(w / 2 - 12, h / 2 - 26) / max(float((hi - lo).max()), .5)
+    views = (("Front", 0, 1, -1), ("Side", 2, 1, -1),
+             ("Top", 0, 2, 1), ("Bottom", 0, 2, -1))
+    for i, (name, horiz, vert, sign) in enumerate(views):
+        row, col = divmod(i, 2)
+        center = ((col + .5) * w / 2, (row + .5) * h / 2 + 6)
+        uv = relative[:, [horiz, vert]] * [scale, sign * scale] + center
+        _text(canvas, name, (col * w // 2 + 6, row * h // 2 + 16), .45, INK, 1)
+        for a, b in TREE:
+            if seen[a] and seen[b]:
+                first, second = tuple(np.rint(uv[a]).astype(int)), tuple(np.rint(uv[b]).astype(int))
+                cv2.line(canvas, first, second, _side_color(a, b), 2, cv2.LINE_AA)
+        for j in JOINTS_2D:
+            if seen[j]:
+                cv2.circle(canvas, tuple(np.rint(uv[j]).astype(int)), 2, C_MID, -1, cv2.LINE_AA)
