@@ -139,6 +139,24 @@ class ExperimentStateMachine:
         if self.expected_step_id == step_id and self.awaiting_motion:
             self._confirm_step(step_id, confidence)
 
+    def verified_transfer(self, action, confidence):
+        """One event represents the complete motion window, including its end."""
+        if not action or not .85 <= confidence <= 1:
+            return 0
+        for step in self.steps[self.current_step_idx:]:
+            if step.get("action") != action:
+                continue
+            if not self.experiment_started:
+                self.experiment_started = True
+                self.experiment_start_time = time.time()
+            step_id = step["id"]
+            expected = self.expected_step_id
+            self._process_stable_prediction(step_id, confidence)
+            if step_id == expected:
+                self._confirm_step(step_id, confidence)
+            return step_id
+        return 0
+
     def confirm_manual(self, step_id):
         """Accept only an explicit confirmation for the displayed manual step."""
         if step_id != self.expected_step_id or not (self.current_step or {}).get("manual"):
