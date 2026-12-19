@@ -5,7 +5,7 @@ import json
 import math
 from pathlib import Path
 
-from config.procedure import BAS_CHECKPOINT, bind_action
+from config.procedure import BAS_CHECKPOINT, TRANSFER_CHECKPOINT, bind_action, transfer_action
 from config.experiment_config import VOICE_ENABLED, VOICE_REMINDER_INTERVAL_SEC
 
 
@@ -50,11 +50,13 @@ def load_project(path: str | Path) -> Project:
         project_id = _text(raw.get("id"), "id")
         name = _text(raw.get("name"), "name")
         library = raw.get("library")
-        if library not in (None, "bas"):
+        if library not in (None, "bas", "transfer"):
             raise ValueError("Unknown action library")
         if library and "checkpoint" in raw:
             raise ValueError("Select a library or a trained project checkpoint")
         checkpoint = BAS_CHECKPOINT if library else path.parent / _text(raw.get("checkpoint"), "checkpoint")
+        if library == "transfer":
+            checkpoint = TRANSFER_CHECKPOINT
         if checkpoint.suffix != ".pt":
             raise ValueError("checkpoint must name the activity classifier's .pt file")
 
@@ -79,7 +81,16 @@ def load_project(path: str | Path) -> Project:
                     raise ValueError(f"{prefix}.required_objects must be a list of names")
                 entry["required_objects"] = [_text(obj, f"{prefix}.required_objects") for obj in objects]
             if library:
-                bind_action(entry, step.get("action"))
+                if library == "transfer":
+                    action = transfer_action(name_of_step)
+                    objects = [action.split("_")[1] + "_box"]
+                    if step.get("action", action) != action or entry.get("required_objects",objects) != objects:
+                        raise ValueError("Transfer instruction does not match the requested evidence")
+                    entry.update(action=action, required_objects=objects)
+                    if action.startswith("check_"):
+                        entry.setdefault("voice_cue", name_of_step + ". Turn it, pause, then turn it back.")
+                else:
+                    bind_action(entry, step.get("action"))
                 if normalized and "action" in entry and entry["action"] == normalized[-1].get("action"):
                     raise ValueError("Use crew confirmation for consecutive repeats of the same action")
             elif "action" in step:

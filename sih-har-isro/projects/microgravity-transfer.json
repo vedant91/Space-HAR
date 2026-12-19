@@ -1,0 +1,40 @@
+{
+  "id": "microgravity-transfer",
+  "name": "Microgravity transfer",
+  "steps": [
+    {
+      "id": 1,
+      "name": "Pick up the red box",
+      "action": "pick_red"
+    },
+    {
+      "id": 2,
+      "name": "Check the red box",
+      "action": "check_red"
+    },
+    {
+      "id": 3,
+      "name": "Throw the red box",
+      "action": "throw_red"
+    },
+    {
+      "id": 4,
+      "name": "Pick up the white box",
+      "action": "pick_white"
+    },
+    {
+      "id": 5,
+      "name": "Check the white box",
+      "action": "check_white"
+    },
+    {
+      "id": 6,
+      "name": "Throw the white box",
+      "action": "throw_white"
+    }
+  ],
+  "voice": {
+    "enabled": true
+  },
+  "library": "transfer"
+}

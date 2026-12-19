@@ -17,7 +17,21 @@ def action_for(instruction):
     return next((label for label, action in ACTIONS.items() if text == action["name"].casefold()), None)
 
 
-def make_procedure(name, instructions, voice=True, custom=False):
+TRANSFER_CHECKPOINT = BAS_CHECKPOINT.with_name("transfer.pt")
+TRANSFER_LINES = "\n".join(f"{verb} the {color} box" for color in ("red", "white")
+                           for verb in ("Pick up", "Check", "Throw"))
+
+
+def transfer_action(line):
+    match = re.fullmatch(r"(pick(?: up)?|check|inspect|examine|throw) (?:the )?(red|white) box",
+                         " ".join(line.lower().strip(" .!").split()))
+    if not match:
+        raise ValueError(f"Unsupported transfer instruction: {line}. Use pick, check or throw and a red or white box.")
+    verb, color = match.groups()
+    return {"pick up":"pick", "inspect":"check", "examine":"check"}.get(verb,verb)+"_"+color
+
+
+def make_procedure(name, instructions, voice=True, custom=False, transfer=False):
     name = name.strip()
     project_id = re.sub(r"[^a-z0-9]+", "-", name.casefold()).strip("-")
     lines = [line.strip() for line in instructions.splitlines() if line.strip()]
@@ -26,7 +40,13 @@ def make_procedure(name, instructions, voice=True, custom=False):
     steps = []
     for number, line in enumerate(lines, 1):
         entry = {"id": number, "name": line}
-        if not custom:
+        if transfer:
+            if custom:
+                raise ValueError("Select only one model.")
+            entry["action"] = transfer_action(line)
+            if steps and entry["action"] == steps[-1]["action"]:
+                raise ValueError("Consecutive identical transfers are unsupported.")
+        elif not custom:
             action = action_for(line)
             # A sustained gesture cannot establish that a second repetition occurred.
             if steps and action == steps[-1].get("action"):
@@ -37,7 +57,7 @@ def make_procedure(name, instructions, voice=True, custom=False):
     if custom:
         project["checkpoint"] = f"{project_id}.pt"
     else:
-        project["library"] = "bas"
+        project["library"] = "transfer" if transfer else "bas"
     return project
 
 
