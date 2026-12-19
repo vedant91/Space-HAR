@@ -58,10 +58,13 @@ def evaluate(twin, path, repeats):
     counts = Counter()
     for color, kind, frames in clips(twin, 9313, repeats):
         model.reset()
+        events = []
         for i, frame in enumerate(frames):
             model.tags.detect(frame)
             event = model.observe(i/10)
-        counts[color,kind,event[0] if event else "none"] += 1
+            if event:
+                events.append(event[0])
+        counts[color,kind,",".join(events) or "none"] += 1
     for key,n in sorted(counts.items()):
         print(*key,n)
 

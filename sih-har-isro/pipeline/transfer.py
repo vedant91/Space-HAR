@@ -55,13 +55,15 @@ class Tags:
         return detections
 
 
-def features(rows):
+def features(rows, duration=1.):
     """Resample a continuous track, independent of camera roll and pixel scale."""
-    t, x, y, w, angle, hx, hy = np.asarray(rows).T
-    if t[-1] - t[0] < .999 or np.ptp(w) > .28 * np.mean(w):
+    rows = np.asarray(rows)
+    first = max(0, np.searchsorted(rows[:, 0], rows[-1,0]-duration, side="right") - 1)
+    t, x, y, w, angle, hx, hy = rows[first:].T
+    if t[-1] - t[0] < duration-.001 or np.ptp(w) > .28 * np.mean(w):
         return None
     def sample(z):
-        return np.interp(GRID, t-t[-1], z)
+        return np.interp(GRID*duration, t-t[-1], z)
     box = (sample(x) + 1j*sample(y)) / np.median(w)
     hand = (sample(hx) + 1j*sample(hy)) / np.median(w)
     gap = abs(hand-box)
@@ -106,7 +108,7 @@ class Transfer:
 
     def observe(self, t):
         tracks = self.tags.tracks
-        candidates = []
+        candidates = {}
         for color, rows in self.history.items():
             if rows and not 0 < t-rows[-1][0] <= .16:
                 rows.clear()
@@ -119,21 +121,23 @@ class Transfer:
                 rows.clear()
                 continue
             rows.append((t,x,y,w,angle,hx,hy))
-            while len(rows)>1 and rows[1][0] <= t-1:
+            while len(rows)>1 and rows[1][0] <= t-2:
                 rows.popleft()
             if t-self.last_event < .72:
                 continue
-            f = features(rows)
-            if f is None:
-                continue
-            a, b, c, d = self.weights
-            logits = np.maximum(f @ a.T + b, 0) @ c.T + d
-            probs = np.exp(logits-logits.max())
-            confidence = float(probs.max()/probs.sum())
-            label = LABELS[logits.argmax()]
-            if confidence >= .85 and evidence(label, f):
-                candidates.append((label+"_"+color, confidence))
+            for duration in (.75, 1., 1.4, 2.):
+                f = features(rows, duration)
+                if f is None:
+                    continue
+                a, b, c, d = self.weights
+                logits = np.maximum(f @ a.T + b, 0) @ c.T + d
+                probs = np.exp(logits-logits.max())
+                confidence = float(probs.max()/probs.sum())
+                label = LABELS[logits.argmax()]
+                if confidence >= .85 and evidence(label, f):
+                    key = label+"_"+color
+                    candidates[key] = max(confidence, candidates.get(key, 0))
         if len(candidates) == 1:
             self.last_event = t
-            return candidates[0]
+            return next(iter(candidates.items()))
         return None
