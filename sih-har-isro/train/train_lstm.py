@@ -133,7 +133,12 @@ class HARLSTMClassifier(nn.Module):
         x_normed = self.input_bn(x_reshaped).reshape(batch, seq, feat)
 
         # LSTM
-        lstm_out, _ = self.lstm(x_normed)  # (batch, seq, hidden*2)
+        if sys.platform == "darwin" and x_normed.device.type == "cpu":
+            # Some macOS oneDNN builds reject the deployed bidirectional LSTM.
+            with torch.backends.mkldnn.flags(enabled=False):
+                lstm_out, _ = self.lstm(x_normed)
+        else:
+            lstm_out, _ = self.lstm(x_normed)  # (batch, seq, hidden*2)
 
         # Attention pooling
         attn_weights = torch.softmax(self.attention(lstm_out), dim=1)  # (batch, seq, 1)
@@ -153,6 +158,8 @@ def train_model(data_dir: str = "dataset/skeleton_sequences",
                 hidden_size: int = None,
                 dropout: float = None,
                 seed: int = 7, project: Project | None = None):
+    if project and project.library:
+        raise ValueError("Library projects use existing weights. Save a custom training project first.")
     if output_path is None:
         output_path = str(project.checkpoint) if project else LSTM_PATH
     epochs = LSTM_EPOCHS if epochs is None else epochs

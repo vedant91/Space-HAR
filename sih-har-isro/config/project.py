@@ -5,6 +5,7 @@ import json
 import math
 from pathlib import Path
 
+from config.procedure import BAS_CHECKPOINT, bind_action
 from config.experiment_config import VOICE_ENABLED, VOICE_REMINDER_INTERVAL_SEC
 
 
@@ -18,6 +19,7 @@ class Project:
     reminder_seconds: float
     system_voice: str | None
     piper_model: Path | None
+    library: str | None = None
 
     @property
     def step_ids(self) -> set[int]:
@@ -38,7 +40,12 @@ def load_project(path: str | Path) -> Project:
             raise ValueError("expected a JSON object")
         project_id = _text(raw.get("id"), "id")
         name = _text(raw.get("name"), "name")
-        checkpoint = path.parent / _text(raw.get("checkpoint"), "checkpoint")
+        library = raw.get("library")
+        if library not in (None, "bas"):
+            raise ValueError("Unknown action library")
+        if library and "checkpoint" in raw:
+            raise ValueError("Select a library or a trained project checkpoint")
+        checkpoint = BAS_CHECKPOINT if library else path.parent / _text(raw.get("checkpoint"), "checkpoint")
         if checkpoint.suffix != ".pt":
             raise ValueError("checkpoint must name the activity classifier's .pt file")
 
@@ -62,6 +69,12 @@ def load_project(path: str | Path) -> Project:
                 if not isinstance(objects, list):
                     raise ValueError(f"{prefix}.required_objects must be a list of names")
                 entry["required_objects"] = [_text(obj, f"{prefix}.required_objects") for obj in objects]
+            if library:
+                bind_action(entry, step.get("action"))
+                if normalized and "action" in entry and entry["action"] == normalized[-1].get("action"):
+                    raise ValueError("Use crew confirmation for consecutive repeats of the same action")
+            elif "action" in step:
+                raise ValueError("Action mappings require the BAS library")
             normalized.append(entry)
 
         voice = raw.get("voice", {})
@@ -75,6 +88,6 @@ def load_project(path: str | Path) -> Project:
             raise ValueError("voice.reminder_seconds must be a finite, nonnegative number")
         system_voice = _text(voice["system_voice"], "voice.system_voice") if "system_voice" in voice else None
         piper = path.parent / _text(voice["piper_model"], "voice.piper_model") if "piper_model" in voice else None
-        return Project(project_id, name, tuple(normalized), checkpoint, enabled, interval, system_voice, piper)
+        return Project(project_id, name, tuple(normalized), checkpoint, enabled, interval, system_voice, piper, library)
     except (OSError, ValueError) as exc:
         raise ValueError(f"Project {path}: {exc}") from exc

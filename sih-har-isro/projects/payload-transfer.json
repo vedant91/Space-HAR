@@ -1,0 +1,35 @@
+{
+  "id": "payload-transfer",
+  "name": "Payload transfer",
+  "steps": [
+    {
+      "id": 1,
+      "name": "Pick up the red box",
+      "action": 3
+    },
+    {
+      "id": 2,
+      "name": "Examine the red box",
+      "action": 4
+    },
+    {
+      "id": 3,
+      "name": "Verify the seal is intact",
+      "action": "manual"
+    },
+    {
+      "id": 4,
+      "name": "Throw the red box into the designated net",
+      "action": "manual"
+    },
+    {
+      "id": 5,
+      "name": "Pick up the white box",
+      "action": "manual"
+    }
+  ],
+  "voice": {
+    "enabled": true
+  },
+  "library": "bas"
+}
