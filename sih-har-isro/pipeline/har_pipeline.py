@@ -1108,6 +1108,14 @@ class HARPipeline:
         pv.draw_body_overlay(view, overlay, mask)
         boxes = self._box_track(detections)
         pv.draw_boxes(view, boxes, task)
+        if getattr(self, "transfer", None) and current:
+            color = current["action"].split("_")[1]
+            tracks = self.transfer.tags.tracks
+            missing = [name for name in (color, "glove") if name not in tracks]
+            message = "Show marker: " + ", ".join(missing) if missing else "Tracking " + color + " box and glove"
+            cv2.rectangle(view, (12, 12), (408, 52), (24, 30, 34), -1)
+            cv2.putText(view, message, (22, 39), cv2.FONT_HERSHEY_SIMPLEX, .72,
+                        (65, 180, 255) if missing else (140, 240, 180), 2, cv2.LINE_AA)
 
         # 3D body: BlazePose's metric world skeleton from the same inference
         # when the body is well seen (rigid bones, smoothed); HMR3DNet only as
