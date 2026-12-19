@@ -145,6 +145,7 @@ def main():
     }
     if project:
         meta["project_id"] = project.id
+        meta["label_names"] = project.label_names
     (cam_dir.parent / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     print(f"saved take_{index:04d}: {len(labels)} frames at {meta['fps']} fps, "
           f"sequence {meta['sequence']}")

@@ -93,3 +93,17 @@ def test_manual_request_and_log_are_bound_to_step(tmp_path, monkeypatch):
         assert len(completed) == 1 and completed[0]["confirmation"] == "crew"
     finally:
         pipeline.close()
+
+
+def test_reusing_an_id_does_not_relabel_trained_actions(tmp_path):
+    path = tmp_path / "procedure.json"
+    data = make_procedure("Transfer", "Pick up the red box\nPlace the red box", custom=True)
+    path.write_text(json.dumps(data))
+    project = load_project(path)
+    recorded = {"label_names": project.label_names}
+    data["steps"][1]["name"] = "Throw the red box"
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="Action names differ"):
+        load_project(path).check_labels(recorded)
+    project.check_labels(recorded)
+    project.check_labels({})

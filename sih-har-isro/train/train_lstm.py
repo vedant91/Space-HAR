@@ -189,12 +189,15 @@ def train_model(data_dir: str = "dataset/skeleton_sequences",
         if X.ndim != 3 or X.shape[1] != SEQUENCE_WINDOW:
             raise ValueError(f"The activity model requires {SEQUENCE_WINDOW} samples per window")
         project_meta["project_id"] = project.id
+        project_meta["label_names"] = project.label_names
 
     # The input contract the sequences were built under (metadata.json from
     # tools/build_sequences.py). It is recorded in the checkpoint so the live
     # pipeline and evaluate_real build exactly these inputs, or refuse.
     meta_path = Path(data_dir) / "metadata.json"
     data_meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
+    if project:
+        project.check_labels(data_meta)
     dataset_project_id = data_meta.get("project_id")
     if project and dataset_project_id is not None and dataset_project_id != project.id:
         raise ValueError(f"Dataset was recorded for project {dataset_project_id!r}, expected {project.id!r}")

@@ -354,6 +354,7 @@ def build(dataset_dir: str, out_dir: str, pose_source: str = "mediapipe",
     run_detector_backend = None
     run_detector_weights_id = None
     project_id = None
+    label_names = None
 
     for take_dir in takes:
         loaded = _load_take(take_dir, camera)
@@ -377,6 +378,10 @@ def build(dataset_dir: str, out_dir: str, pose_source: str = "mediapipe",
             print(f"  skip {take_dir.name} (no frames rendered)")
             continue
 
+        if "label_names" in meta:
+            if label_names is not None and meta["label_names"] != label_names:
+                raise ValueError(f"{take_dir.name}: action names differ across recordings")
+            label_names = meta["label_names"]
         take_project = meta.get("project_id")
         if take_project is not None:
             if project_id is not None and take_project != project_id:
@@ -461,6 +466,8 @@ def build(dataset_dir: str, out_dir: str, pose_source: str = "mediapipe",
         }
         if project_id is not None:
             meta_out["project_id"] = project_id
+        if label_names is not None:
+            meta_out["label_names"] = label_names
         (target / "metadata.json").write_text(json.dumps(meta_out, indent=2),
                                               encoding="utf-8")
         written[split] = {"dir": str(target), **meta_out}

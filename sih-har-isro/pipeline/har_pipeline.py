@@ -588,6 +588,8 @@ class HARPipeline:
         ckpt = torch.load(path, map_location="cpu", weights_only=False)
         label_map = {int(k): int(v) for k, v in ckpt.get("idx_to_label", {}).items()}
         if self.project is not None:
+            if not self.project.library:
+                self.project.check_labels(ckpt)
             recorded_project = ckpt.get("project_id")
             if recorded_project is not None and recorded_project != self.project.id:
                 raise ValueError(f"{path} was trained for project {recorded_project!r}, expected {self.project.id!r}")

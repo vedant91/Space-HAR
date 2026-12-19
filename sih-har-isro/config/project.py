@@ -22,6 +22,15 @@ class Project:
     library: str | None = None
 
     @property
+    def label_names(self) -> dict[str, str]:
+        return {str(step["id"]): step["name"] for step in self.steps}
+
+    def check_labels(self, metadata):
+        recorded = metadata.get("label_names")
+        if recorded is not None and recorded != self.label_names:
+            raise ValueError("Action names differ from the recorded labels. Select the matching project or retrain.")
+
+    @property
     def step_ids(self) -> set[int]:
         return {step["id"] for step in self.steps}
 
