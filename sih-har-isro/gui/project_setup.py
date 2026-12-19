@@ -7,7 +7,7 @@ from PyQt6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QHBoxLayout,
                              QLabel, QLineEdit, QListWidget, QMessageBox, QPlainTextEdit,
                              QPushButton, QVBoxLayout)
 
-from config.procedure import make_procedure
+from config.procedure import make_procedure, TRANSFER_LINES
 
 
 class ProjectSetup(QDialog):
@@ -19,6 +19,8 @@ class ProjectSetup(QDialog):
         self.run_after_save = False
         self.name = QLineEdit("Payload transfer")
         self.instructions = QPlainTextEdit("Pick up the red box\nExamine the red box\nVerify the seal is intact\nThrow the red box into the designated net\nPick up the white box")
+        self.transfer = QCheckBox("Automatic red and white transfers · requires box and glove markers")
+        self.transfer_text = TRANSFER_LINES
         self.custom = QCheckBox("Train a new activity model from labelled recordings")
         self.voice = QCheckBox("Speak each instruction and correction offline")
         self.voice.setChecked(True)
@@ -36,6 +38,8 @@ class ProjectSetup(QDialog):
         helper = QLabel("Recognized phrases include Approach main box, Open main box, and Pick up, Examine or Place the red or yellow box. Use a separate line for any check the crew must verify.")
         helper.setWordWrap(True)
         layout.addWidget(helper)
+        self.helper = helper
+        layout.addWidget(self.transfer)
         layout.addWidget(self.custom)
         layout.addWidget(self.voice)
         layout.addWidget(QLabel("How each step will be confirmed"))
@@ -48,14 +52,24 @@ class ProjectSetup(QDialog):
         layout.addLayout(buttons)
         self.name.textChanged.connect(self.refresh)
         self.instructions.textChanged.connect(self.refresh)
+        self.transfer.toggled.connect(self.switch_transfer)
+        self.custom.toggled.connect(self.transfer.setDisabled)
         self.custom.toggled.connect(self.refresh)
         save.clicked.connect(lambda: self.save(False))
         self.run.clicked.connect(lambda: self.save(True))
         self.refresh()
 
+    def switch_transfer(self, enabled):
+        self.custom.setDisabled(enabled)
+        self.helper.setHidden(enabled)
+        old = self.instructions.toPlainText()
+        self.instructions.setPlainText(self.transfer_text)
+        self.transfer_text = old
+        self.refresh()
+
     def procedure(self):
         return make_procedure(self.name.text(), self.instructions.toPlainText(),
-                              self.voice.isChecked(), self.custom.isChecked())
+                              self.voice.isChecked(), self.custom.isChecked(), self.transfer.isChecked())
 
     def refresh(self):
         self.preview.clear()
@@ -73,7 +87,9 @@ class ProjectSetup(QDialog):
             else:
                 method = "Camera · gesture and object"
             self.preview.addItem(f"{step['id']}. {step['name']}   —   {method}")
-        if self.custom.isChecked():
+        if self.transfer.isChecked():
+            self.details.setText("Use markers 11 (red), 12 (white) and 13 (glove). Check means turn, pause and return. Throw verifies release and travel only.")
+        elif self.custom.isChecked():
             self.details.setText("Save first, then record and label each action. The model learns gestures from recordings. New object colors need detector training.")
         else:
             self.details.setText("Green records a recognized action or a crew confirmation. Examining a box only detects a gesture. List the inspection result separately.")
