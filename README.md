@@ -30,6 +30,10 @@
 | **Category** | Software |
 | **Team Name** | Traviators |
 
+## Automatic red and white box transfers
+
+[Run the offline demo, print tracking markers and configure pick, check and throw steps](sih-har-isro/docs/tagged-transfer.md). This experimental mode has been tested on simulated motion.
+
 ## TL;DR
 
 - **Problem.** An astronaut runs an 8-step experiment on the Bharatiya Antariksh Station (BAS). A skipped or out-of-order step can spoil it, nobody on the ground is watching the video feed, and crew time is precious.
