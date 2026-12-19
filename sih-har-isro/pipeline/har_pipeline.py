@@ -396,7 +396,11 @@ class HARPipeline:
         # ── Sub-systems ────────────────────────────────────────────
         self.state_machine = ExperimentStateMachine(project.steps if project else None, start_step=start_step)
         self.manual_requests = queue.SimpleQueue()
-        self.verifier = ProcedureVerifier(self.state_machine) if project and project.library else None
+        self.verifier = ProcedureVerifier(self.state_machine) if project and project.library == "bas" else None
+        self.transfer = None
+        if project and project.library == "transfer":
+            from pipeline.transfer import Transfer
+            self.transfer = Transfer(project.checkpoint)
         self._reminder_interval = project.reminder_seconds if project else VOICE_REMINDER_INTERVAL_SEC
         self._guidance_started = False
         self._guidance_time = None
@@ -404,7 +408,9 @@ class HARPipeline:
         self._announced_hold_step = None
         self.exp_logger = ExperimentLogger(total_steps=self.state_machine.total_steps,
                                              project_name=project.name if project else None)
-        if detector_weights is None:
+        if self.transfer:
+            self.hsv_detector = self.transfer.tags
+        elif detector_weights is None:
             self.hsv_detector = _make_box_detector(FRAME_WIDTH, FRAME_HEIGHT)
         else:
             from pipeline.yolo_detector import YOLOBoxDetector
@@ -520,6 +526,9 @@ class HARPipeline:
 
         self._lstm_label_map = {}
         self.model_banner = "MODEL none - no step classifier loaded"
+        if self.transfer:
+            self.model_banner = "Tagged transfer · pick / check / throw"
+            return
         if self.lstm_path:
             self._load_explicit_lstm(self.lstm_path)
         else:
@@ -982,6 +991,12 @@ class HARPipeline:
         expressed in. `label` (sim/eval only) rides along with the sample.
         Returns the number of samples emitted."""
         self._viz_t = float(t)
+        if getattr(self, "transfer", None):
+            event = self.transfer.observe(t)
+            if event:
+                self._last_pred = self.state_machine.verified_transfer(*event), event[1]
+            self._guide_waiting(t)
+            return 1
         if getattr(self, "verifier", None) is not None:
             while not self.manual_requests.empty():
                 if self.state_machine.confirm_manual(self.manual_requests.get_nowait()):
@@ -1233,6 +1248,8 @@ class HARPipeline:
     def reset_runtime(self):
         """Clear buffers and state machine for a new simulation trial."""
         self.frame_idx = 0
+        if getattr(self, "transfer", None):
+            self.transfer.reset()
         self._last_pred = (0, 0.0)
         self._observed_pose = None
         self._prev_dets = None            # first frame of a trial gets no pose hint
