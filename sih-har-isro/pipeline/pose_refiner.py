@@ -26,8 +26,9 @@ def observations(skeleton, rgb, fused, size):
 
 
 class PoseRefiner(nn.Module):
-    def __init__(self, width=512):
+    def __init__(self, width=512, body_relative=False):
         super().__init__()
+        self.body_relative = body_relative
         self.net = nn.Sequential(nn.Flatten(), nn.Linear(33 * 12, width),
                                  nn.LayerNorm(width), nn.GELU(), nn.Dropout(.1),
                                  nn.Linear(width, width), nn.LayerNorm(width),
@@ -36,7 +37,21 @@ class PoseRefiner(nn.Module):
         nn.init.zeros_(self.net[-1].bias)
 
     def forward(self, inputs):
-        delta = self.net(inputs).reshape(-1, 33, 3)
+        features = inputs
+        scale = 1.0
+        if self.body_relative:
+            # Shoulder breadth provides scale when the torso points into the lens.
+            xy = inputs[..., :2]
+            hips = xy[:, [23, 24]].mean(1, keepdim=True)
+            shoulder = xy[:, [11, 12]].mean(1, keepdim=True)
+            trunk = (shoulder - hips).norm(dim=-1)
+            breadth = (xy[:, 11] - xy[:, 12]).norm(dim=-1, keepdim=True)
+            scale = torch.maximum(trunk, breadth).clamp_min(.015).unsqueeze(-1)
+            parts = inputs.reshape(-1, 33, 3, 4)
+            centered = torch.cat(((parts[..., :2] - hips.unsqueeze(2)) / scale.unsqueeze(2),
+                                  parts[..., 2:3] / scale.unsqueeze(2), parts[..., 3:]), dim=-1)
+            features = centered.flatten(2)
+        delta = self.net(features).reshape(-1, 33, 3) * scale
         pose = inputs[..., 8:11] + delta
         depth = pose[..., 2] - pose[:, [23, 24], 2].mean(dim=1, keepdim=True)
         return torch.cat((pose[..., :2], depth.unsqueeze(-1)), dim=-1)
@@ -44,14 +59,14 @@ class PoseRefiner(nn.Module):
     @classmethod
     def load(cls, path=WEIGHTS):
         state = torch.load(path, map_location="cpu", weights_only=True)
-        if state["format"] != "bas-pose-refiner-v1":
+        if state["format"] not in ("bas-pose-refiner-v1", "bas-pose-refiner-v2"):
             raise ValueError(f"Unknown pose refiner format in {path}")
-        model = cls(state["width"])
+        model = cls(state["width"], body_relative=state["format"] == "bas-pose-refiner-v2")
         model.load_state_dict(state["model"])
         return model.eval()
 
     @torch.inference_mode()
-    def refine(self, skeleton, rgb, fused, size):
+    def refine(self, skeleton, rgb, fused, size, companion=None):
         if rgb is None:
             return fused
         joints = np.asarray(rgb).reshape(33, 4)
@@ -60,6 +75,8 @@ class PoseRefiner(nn.Module):
         x = observations(skeleton, rgb, fused, size)
         result = fused.copy().reshape(33, 4)
         p = self(torch.from_numpy(x))[0].numpy()
+        if companion is not None:
+            p = (p + companion(torch.from_numpy(x))[0].numpy()) * .5
         scale = width_units(size)
         result[:, :3] = p / scale
         result[:, :2] += .5

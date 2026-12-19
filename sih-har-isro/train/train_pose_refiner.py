@@ -114,7 +114,7 @@ def train(model, root, lifter, epochs, output, width):
         if error < best:
             best = error
             output.parent.mkdir(parents=True, exist_ok=True)
-            torch.save(dict(format="bas-pose-refiner-v1", width=width, epoch=epoch,
+            torch.save(dict(format="bas-pose-refiner-v2" if model.body_relative else "bas-pose-refiner-v1", width=width, epoch=epoch,
                             model=model.state_dict()), output)
             print(f"Epoch {epoch}: validation MPJPE {error:.1f} mm", flush=True)
 
@@ -124,6 +124,7 @@ if __name__ == "__main__":
     parser.add_argument("dataset", type=Path)
     parser.add_argument("--out", type=Path, default=WEIGHTS)
     parser.add_argument("--epochs", type=int, default=65)
+    parser.add_argument("--body-relative", action="store_true", help="Normalize observations around the floating body")
     parser.add_argument("--width", type=int, default=1024)
     parser.add_argument("--evaluate", choices=("val", "refine_test", "motion"))
     args = parser.parse_args()
@@ -135,4 +136,4 @@ if __name__ == "__main__":
                                load_takes(args.dataset, args.evaluate, lifter),
                                motion=args.evaluate == "motion"), indent=2))
     else:
-        train(PoseRefiner(args.width), args.dataset, lifter, args.epochs, args.out, args.width)
+        train(PoseRefiner(args.width, args.body_relative), args.dataset, lifter, args.epochs, args.out, args.width)
