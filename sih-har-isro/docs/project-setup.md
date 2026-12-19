@@ -1,5 +1,51 @@
 # Set up an activity recognition project
 
+From the application directory, run the offline editor.
+
+```sh
+.venv/bin/python main.py --setup-project
+```
+
+Type one action per line. The preview shows the confirmation method before saving.
+**Save and start** opens the camera dashboard. **Save project** creates a reusable JSON file.
+Use the included transfer example with a camera or replace `--camera 0` with `--video recording.mp4`.
+
+```sh
+.venv/bin/python main.py --project projects/payload-transfer.json --camera 0 --voice --detector-weights models/yolo_boxes_basmv.pt --viz-3d refined
+```
+
+### Reuse the trained BAS actions
+
+The editor matches whole phrases locally. It recognizes “Approach main box”, “Open main box”,
+and “Pick up”, “Examine” or “Place” followed by “the red box” or “the yellow box”.
+“Inspect” and “Check” are aliases for the examination gesture. Each step has its own
+checklist position and a separate model label, so a project can start at pickup.
+Adjacent repetitions require crew review.
+
+A green step means the configured check passed. Grey means pending, amber means
+in progress, and a red hold means a later action appeared first. A model check needs
+stable action predictions and one matching payload detection. Examination and pickup
+also need a visible wrist near the box. With a fixed camera, pickup requires movement
+of at least 15% of the larger box dimension in any direction. Hand contact can be
+retained for 0.55 seconds during occlusion. These are visual heuristics. Camera motion,
+similar objects, or occlusion may affect results.
+
+For an instruction such as “Verify the seal is intact”, “Pick up the white box” or
+“Throw the red box into the designated net”, the dashboard waits for **Confirm performed
+by crew**. The session log distinguishes crew and model completion. These steps need
+the interactive dashboard. The classification of an examination gesture alone cannot
+establish the result of a check. Write the result as a separate line.
+
+### Define a new model
+
+Select **Train a new activity model from labelled recordings** to save a project with its own
+checkpoint destination. Record several independent takes with varied crew orientations.
+Include idle, aborted, wrong-object and incorrect-order examples when evaluating.
+To distinguish a throw from placement, label the release and subsequent unsupported motion.
+A body-only model can learn the throwing gesture. Verifying a white payload or its arrival
+at a target also requires suitable detector classes and trajectory evidence. Keep those
+outcomes crew-confirmed while collecting data.
+
 A project JSON file defines the order of the procedure, the activity classifier to load, and the spoken instructions. The launcher reads it at startup. The built-in BAS procedure is used when the launcher has no project file.
 
 1. Copy [the equipment inspection example](../projects/equipment-inspection.example.json) to a new JSON file. Set its unique project `id`, display `name`, and ordered `steps`. Each step needs a positive integer model label `id` and a `name`. Use an action phrase for the name so the generated speech reads naturally. Set `voice_cue` on a step to use exact wording.
@@ -7,7 +53,7 @@ A project JSON file defines the order of the procedure, the activity classifier 
 3. Launch using that project.
 
 ```sh
-python main.py --project projects/my-project.json --camera 0 --headless
+.venv/bin/python main.py --project projects/my-project.json --camera 0 --headless
 ```
 
 The GUI uses the same procedure when you omit `--headless`. Use `--video recording.mp4` to run the project on a saved recording. `--voice` and `--no-voice` override the project's voice setting for a run.
@@ -19,9 +65,9 @@ Voice prompts are generated from the procedure. The activity classifier must fir
 From `sih-har-isro`, run the recorder once per take, build pose sequences, then train the project checkpoint.
 
 ```sh
-python tools/record_take.py --project projects/my-project.json --out dataset/my_project
-python tools/build_sequences.py --dataset dataset/my_project --out dataset/my_project_sequences --layout pose132
-python train/train_lstm.py --project projects/my-project.json --data dataset/my_project_sequences
+.venv/bin/python tools/record_take.py --project projects/my-project.json --out dataset/my_project
+.venv/bin/python tools/build_sequences.py --dataset dataset/my_project --out dataset/my_project_sequences --layout pose132
+.venv/bin/python train/train_lstm.py --project projects/my-project.json --data dataset/my_project_sequences
 ```
 
 Record with Space. Use the number keys to label the first nine steps or the bracket keys to move through the list. Save with Q. The trainer writes the configured checkpoint and records the project ID. The runner also accepts an existing compatible checkpoint that records matching class IDs. Check that the labels in an older checkpoint refer to the same actions. Changing the cue text requires only a restart. Changing which action a label represents requires matching training data and weights.
@@ -66,3 +112,38 @@ correct and total windows per action, plus the separate reviewed-video result.
 Overlapping windows from one video describe that recording only. Preview a candidate
 with `--activity-checkpoint runs/activity-learning/new.pt` or a copy of the project's
 JSON pointing to that file. The default classifier is updated separately after review.
+
+### Four views and calibrated video
+
+The refined monitor uses front, side, top and bottom projections of one estimated
+skeleton. Its model combines body-relative and camera-relative estimates. The 2D
+overlay selects a consistent full-body detection across four image rotations. These
+views are for inspection. The activity model keeps its trained input format.
+
+For experimental metric reconstruction, start with files synchronized at frame zero,
+with the same frame rate, one subject, and known OpenCV intrinsics and extrinsics.
+The Blender exporter creates a matching four-camera manifest and rig ground truth.
+
+```sh
+blender --background --python blender/export_multiview.py -- runs/take
+.venv/bin/python tools/reconstruct_views.py runs/take/rig.json runs/take/track.npz
+.venv/bin/python main.py --video runs/take/front.mp4 --pose-track runs/take/track.npz
+```
+
+Each view has a relative video path, K in pixels, world-to-camera R and t in metres,
+size [width, height], and optional OpenCV distortion coefficients. The first file
+is the playback reference. Unsupported coordinates are NaN in xyz_m. Check
+supporting_views and rms_px before using a trajectory. Two views can agree on an
+incorrect correspondence. On the 12-frame floating test, 34 of 144 major body joints
+had support and their average station-frame error was 260 mm.
+
+### Lightweight equipment geometry
+
+With Sculta 0.4.7 installed, create a red and white pair with a local command.
+
+```sh
+sculta eval --strict --scene --render boxes.png --out boxes.glb --view quad blender/payload_pair.sculta
+```
+
+These are equipment meshes for digital twin scenes. Training the detector still requires
+labelled images with the relevant lighting, occlusions and camera angles.
