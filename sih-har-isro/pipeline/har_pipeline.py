@@ -47,6 +47,8 @@ from config.experiment_config import (
     UPRIGHT_POSE, UPRIGHT_POSE_MIN_SCORE, SAMPLE_EVERY, FEATURE_LAYOUT,
 )
 from config.project import Project
+from config.procedure import ACTIONS
+from pipeline.procedure import ProcedureVerifier
 from pipeline.rack_frame import RackFrameNormalizer
 from pipeline.features import (
     SampleWindow, LAYOUT_DIMS, build_frame_features, contract_of,
@@ -341,7 +343,7 @@ class HARPipeline:
                  lstm_path: Optional[str] = None,
                  show_3d_panel: bool = False,
                  viz_3d: str = "blazepose", detector_weights: Optional[str] = None,
-                 project: Project | None = None, start_step: int | None = None):
+                 project: Project | None = None, start_step: int | None = None, pose_track=None):
         """`lstm_path`: serve this .pt checkpoint (PyTorch) instead of the
         promoted models/lstm_classifier.{onnx,pt}. Either way the pipeline
         builds exactly the inputs the loaded model records it was trained on
@@ -349,6 +351,10 @@ class HARPipeline:
         and in a WARNING, and refuses to start only when a model's input dim
         contradicts its own recorded layout."""
 
+        self.multiview = None
+        if pose_track is not None:
+            from pipeline.multiview_pose import ReconstructedTrack
+            self.multiview = ReconstructedTrack(pose_track, source)
         self.source         = source
         self.gui_queue      = gui_queue
         self.headless       = headless
@@ -374,6 +380,7 @@ class HARPipeline:
         self.sample_every   = SAMPLE_EVERY
         self.model_banner   = ""
         self.frame_idx      = 0
+        self._observed_pose = None
         self._prev_dets     = None   # previous frame's HSV output: the pose hint
         self._file_fps      = None   # set by run() for file sources
         self._running       = False
@@ -388,6 +395,8 @@ class HARPipeline:
 
         # ── Sub-systems ────────────────────────────────────────────
         self.state_machine = ExperimentStateMachine(project.steps if project else None, start_step=start_step)
+        self.manual_requests = queue.SimpleQueue()
+        self.verifier = ProcedureVerifier(self.state_machine) if project and project.library else None
         self._reminder_interval = project.reminder_seconds if project else VOICE_REMINDER_INTERVAL_SEC
         self._guidance_started = False
         self._guidance_time = None
@@ -426,6 +435,8 @@ class HARPipeline:
         self._viz_hmr = None
         self._viz_t = 0.0
         self._stab2d = pv.Skeleton2DStabilizer()
+        self._pose_search = None
+        self._image_pose = None
         self._rig3d = pv.RigidSkeleton3D()
         self._depth_filter = pv.HipDepthFilter()
         self._box_track = pv.BoxDisplayTracker()
@@ -440,7 +451,10 @@ class HARPipeline:
             self._depth_lifter = DepthLifter.load()
         if viz_3d == "refined":
             from pipeline.pose_refiner import PoseRefiner
+            from pipeline.upright_pose import UprightPoseEstimator
+            self._pose_search = UprightPoseEstimator(complexity=1, frame_width=640, frame_height=360)
             self._pose_refiner = PoseRefiner.load()
+            self._relative_refiner = PoseRefiner.load(Path(__file__).resolve().parents[1] / "models/bas_body_relative.pt")
         if show_3d_panel and viz_3d != "lift":
             from pipeline.hmr_backend import HMRBackend
             self._viz_hmr = HMRBackend(backend="custom")
@@ -578,14 +592,15 @@ class HARPipeline:
             if recorded_project is not None and recorded_project != self.project.id:
                 raise ValueError(f"{path} was trained for project {recorded_project!r}, expected {self.project.id!r}")
             labels = set(label_map.values())
+            expected_labels = set(ACTIONS) if self.project.library else self.project.step_ids
             if (set(label_map) != set(range(ckpt["num_classes"])) or len(labels) != len(label_map)
-                    or labels - {0} != self.project.step_ids):
+                    or labels - {0} != expected_labels):
                 raise ValueError(f"{path} must map classifier outputs to project step IDs "
-                                 f"{sorted(self.project.step_ids)}, with optional idle label 0. "
+                                 f"{sorted(expected_labels)}, with optional idle label 0. "
                                  f"Found {sorted(labels)}.")
             if ckpt.get("window", SEQUENCE_WINDOW) != SEQUENCE_WINDOW:
                 raise ValueError(f"{path} must use {SEQUENCE_WINDOW} samples per window")
-            if recorded_project is None:
+            if recorded_project is None and not self.project.library:
                 logger.warning("%s records step IDs but no project ID. Check that the labels have the same meaning.", path)
         self._adopt_contract(path, ckpt, ckpt["feature_dim"])
         self.lstm_model = HARLSTMClassifier(
@@ -712,7 +727,7 @@ class HARPipeline:
             self._announced_hold_step = None
             self.exp_logger.log_step_complete(
                 rec.step_id, rec.name, rec.confidence, rec.duration_sec or 0.0,
-                recovered=rec.recovered,
+                recovered=rec.recovered, manual=bool(sm.steps[sm.current_step_idx - 1].get("manual")),
             )
             if sm.current_step and not rec.recovered:
                 self.voice.alert_step_complete(sm.steps[sm.current_step_idx - 1].get("number", rec.step_id),
@@ -939,6 +954,10 @@ class HARPipeline:
         """
         lstm_step, lstm_conf, lstm_entropy = self._run_lstm_inference()
 
+        if getattr(self, "verifier", None) is not None:
+            step = self.verifier.observe(lstm_step, lstm_conf, lstm_entropy, self._viz_t,
+                                         self._prev_dets or [])
+            return (step, lstm_conf) if step else (0, 0.0)
         if not self.enable_cnn_ensemble or len(self.frame_stack_buffer) < CNN_NUM_FRAMES_IN:
             self.state_machine.feed_prediction(lstm_step, lstm_conf, entropy=lstm_entropy)
             return lstm_step, lstm_conf
@@ -961,6 +980,13 @@ class HARPipeline:
         expressed in. `label` (sim/eval only) rides along with the sample.
         Returns the number of samples emitted."""
         self._viz_t = float(t)
+        if getattr(self, "verifier", None) is not None:
+            while not self.manual_requests.empty():
+                if self.state_machine.confirm_manual(self.manual_requests.get_nowait()):
+                    self.skeleton_buffer.clear()
+                    self._last_pred = (0, 0.0)
+                    self.verifier = ProcedureVerifier(self.state_machine)
+            self.verifier.track(t, self._prev_dets or [], self._observed_pose, (FRAME_WIDTH, FRAME_HEIGHT))
         def on_sample():
             if self.skeleton_buffer.full:
                 self._last_pred = self._predict_and_feed_state_machine()
@@ -985,10 +1011,16 @@ class HARPipeline:
         else:
             dets, pose = perceive(frame, self._frame_rgb_full, self.hsv_detector,
                                   self.mp_wrapper, self._prev_dets, self.threaded, timings)
+        self._observed_pose = pose
         self._prev_dets = dets
         return dets, pose
 
     def _display_depth(self, pose):
+        if self._pose_search is not None:
+            small = cv2.resize(self._frame_rgb_full, (640, 360))
+            self._image_pose = self._pose_search.consensus(small, self._image_pose)
+            if self._image_pose is not None:
+                pose = self._image_pose
         rgb_pose = None
         world = self.mp_wrapper.last_world if self.mp_wrapper is not None else None
         need_rgb = self.viz_3d in ("hmr", "refined") or world is None or world[_CORE_JOINTS, 3].mean() < 0.5
@@ -1009,7 +1041,7 @@ class HARPipeline:
                 self._depth_source = ("BAS skeleton + RGB depth" if rgb_pose is not None and np.any(rgb_pose)
                                       else "BAS skeleton depth")
                 if self._pose_refiner is not None:
-                    refined = self._pose_refiner.refine(pose, rgb_pose, lifted, size)
+                    refined = self._pose_refiner.refine(pose, rgb_pose, lifted, size, self._relative_refiner)
                     if refined is not lifted:
                         lifted = refined
                         self._depth_source = "Refined BAS pose"
@@ -1046,11 +1078,17 @@ class HARPipeline:
         task = tuple((current or {}).get("required_objects") or ())
 
         display_pose = skel
-        if self._depth_source in ("BAS skeleton + RGB depth", "Refined BAS pose"):
+        if self.viz_3d == "refined" and self._image_pose is not None:
+            display_pose = self._image_pose
+        elif self._depth_source == "BAS skeleton + RGB depth" and self.viz_3d != "refined":
             display_pose = hmr_feats
         skel_s = self._stab2d(display_pose if display_pose is not None and np.any(display_pose) else None, t)
         mask = self.mp_wrapper.last_mask if self.mp_wrapper is not None else None
-        pv.draw_body_overlay(view, skel_s, mask)
+        overlay = skel_s
+        if self.multiview is not None:
+            overlay, measured = self.multiview.frame(self.frame_idx - 1)
+
+        pv.draw_body_overlay(view, overlay, mask)
         boxes = self._box_track(detections)
         pv.draw_boxes(view, boxes, task)
 
@@ -1059,7 +1097,9 @@ class HARPipeline:
         # a fallback where MediaPipe loses the body (e.g. strong roll).
         joints, caption = None, "3D: no body"
         world = self.mp_wrapper.last_world if self.mp_wrapper is not None else None
-        if self._stab2d.rejected and self._last_joints3d is not None:
+        if self.multiview is not None:
+            joints = measured
+        elif self._stab2d.rejected and self._last_joints3d is not None:
             joints, caption = self._last_joints3d, "3D: holding last good pose (glitched frame rejected)"
         elif self.viz_3d != "blazepose" and hmr_feats is not None and np.any(hmr_feats) and skel_s is not None:
             # 2D->3D lift: x/y from the 2D skeleton drawn on the crew member,
@@ -1083,9 +1123,15 @@ class HARPipeline:
             caption = f"3D: HMR3DNet fallback | conf {float(h[:, 3].mean()):.2f}"
         if joints is not None:
             self._last_joints3d = joints
-        objs = pv.place_objects(skel_s, joints, boxes, (fw, fh)) if joints is not None else []
+        status["pose_views"] = self.multiview is not None or self.viz_3d == "refined"
+        objs = []
+        if joints is not None and not status["pose_views"]:
+            objs = pv.place_objects(skel_s, joints, boxes, (fw, fh))
 
         def scene(v):
+            if status["pose_views"] and joints is not None:
+                pv.render_pose_views(v, joints, measured=self.multiview is not None)
+                return
             if self._cam3d is None or (self._cam3d.w, self._cam3d.h) != (v.shape[1], v.shape[0]):
                 self._cam3d = pv.Camera3D(v.shape[1], v.shape[0])
             pv.render_scene_3d(v, joints, objs, self._cam3d, task, caption)
@@ -1186,6 +1232,7 @@ class HARPipeline:
         """Clear buffers and state machine for a new simulation trial."""
         self.frame_idx = 0
         self._last_pred = (0, 0.0)
+        self._observed_pose = None
         self._prev_dets = None            # first frame of a trial gets no pose hint
         self.skeleton_buffer.clear()
         self.frame_stack_buffer.clear()
@@ -1197,6 +1244,7 @@ class HARPipeline:
         if self._viz_hmr is not None:
             self._viz_hmr.reset()
         self._stab2d.reset()              # display-only state, see _annotate_frame
+        self._image_pose = None
         self._rig3d.reset()
         self._depth_filter.reset()
         self._box_track.reset()
@@ -1211,6 +1259,10 @@ class HARPipeline:
         if self.rack_normalizer is not None:
             self.rack_normalizer.reset()  # re-latch rack polarity for the new trial
         self.state_machine.reset()
+        if self.verifier is not None:
+            self.verifier = ProcedureVerifier(self.state_machine)
+            while not self.manual_requests.empty():
+                self.manual_requests.get_nowait()
         self._bind_callbacks()
 
     def _push_gui_status(self):
@@ -1244,7 +1296,7 @@ class HARPipeline:
         if self.streamer is not None:
             self.streamer.close()
             self.streamer = None
-        for backend in (self.hmr, self._viz_hmr):
+        for backend in (self.hmr, self._viz_hmr, self._pose_search):
             if backend is not None:
                 backend.close()
         if self.mp_wrapper is not None:

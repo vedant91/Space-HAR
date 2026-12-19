@@ -50,7 +50,7 @@ def run_pipeline(source, headless: bool = False,
                  enable_cnn_ensemble: bool | None = None,
                  show_3d_panel: bool = False, viz_3d: str = "blazepose",
                  detector_weights: str | None = None, enable_voice: bool | None = None,
-                 project=None, start_step=None, activity_checkpoint=None):
+                 project=None, start_step=None, activity_checkpoint=None, pose_track=None):
     """Launch the real-time HAR inference pipeline."""
     import queue
     import threading
@@ -73,7 +73,7 @@ def run_pipeline(source, headless: bool = False,
     if enable_voice is None and project is None:
         enable_voice = VOICE_ENABLED
     pipeline = HARPipeline(source=source, headless=headless, gui_queue=gui_queue,
-                           enable_voice=enable_voice, project=project, start_step=start_step, lstm_path=activity_checkpoint,
+                           enable_voice=enable_voice, project=project, start_step=start_step, lstm_path=activity_checkpoint, pose_track=pose_track,
                            enable_streaming=enable_streaming,
                            stream_host=stream_host, stream_port=stream_port,
                            enable_cnn_ensemble=enable_cnn_ensemble,
@@ -93,6 +93,7 @@ def run_pipeline(source, headless: bool = False,
     launch_dashboard(gui_queue, on_close=pipeline.stop,
                      enable_streaming=pipeline.enable_streaming,
                      stream_host=pipeline.stream_host, stream_port=pipeline.stream_port,
+                     on_confirm=pipeline.manual_requests.put,
                      steps=pipeline.state_machine.steps, project_name=project.name if project else None)
     pipeline_thread.join()
 
@@ -268,8 +269,10 @@ Modes:
                         default="pipeline")
     parser.add_argument("--camera",   type=int,  default=0)
     parser.add_argument("--activity-checkpoint", help="Preview a BAS activity classifier checkpoint for this run")
+    parser.add_argument("--pose-track", type=Path, help="Calibrated multiview NPZ for the reference video")
     parser.add_argument("--start-step", type=int, help="First expected step ID for a partial video recording")
     parser.add_argument("--video",    type=str,  default=None)
+    parser.add_argument("--setup-project", action="store_true", help="Create an offline checklist in the project editor")
     parser.add_argument("--project", type=Path, help="JSON procedure, activity checkpoint and voice settings")
     parser.add_argument("--headless", action="store_true")
     parser.add_argument("--voice", action=argparse.BooleanOptionalAction,
@@ -301,6 +304,15 @@ Modes:
     parser.add_argument("--render", action="store_true",
                         help="For sim3d, rebuild and render all Blender frames before packaging")
     args = parser.parse_args()
+    if args.setup_project:
+        if args.project or args.headless or args.mode != "pipeline":
+            parser.error("--setup-project opens the interactive project editor")
+        from PyQt6.QtWidgets import QApplication
+        from gui.project_setup import setup
+        setup_app = QApplication.instance() or QApplication(sys.argv)
+        args.project = setup()
+        if not args.project:
+            sys.exit(0)
     if args.project and args.mode != "pipeline":
         parser.error("--project selects a live project. Train it with train/train_lstm.py --project.")
 
@@ -315,12 +327,21 @@ Modes:
                 project = load_project(args.project)
             except ValueError as exc:
                 parser.error(str(exc))
+            if any(step.get("manual") for step in project.steps) and not args.headless:
+                try:
+                    from gui.qt_dashboard import Dashboard
+                except ImportError:
+                    parser.error("Crew confirmation requires PyQt6. Install the project GUI dependencies.")
+            if args.headless and any(step.get("manual") for step in project.steps):
+                parser.error("Crew-confirmed steps require the dashboard. Remove --headless.")
             if not project.checkpoint.is_file():
                 parser.error(f"Project checkpoint is missing at {project.checkpoint}. Train it first.")
             if args.cnn_ensemble:
                 parser.error("The bundled BAS CNN cannot be used with a project classifier")
         if args.activity_checkpoint and project:
             parser.error("Set the activity checkpoint in the selected project's JSON")
+        if args.pose_track and not args.video:
+            parser.error("--pose-track requires the matching --video")
         if args.start_step is not None and not args.video:
             parser.error("--start-step requires --video")
         source = args.video if args.video else args.camera
@@ -335,7 +356,7 @@ Modes:
                     enable_cnn_ensemble=True if args.cnn_ensemble else None,
                     show_3d_panel=args.show_3d_panel, viz_3d=args.viz_3d,
                     detector_weights=args.detector_weights, enable_voice=args.voice, project=project, start_step=args.start_step,
-                    activity_checkpoint=args.activity_checkpoint)
+                    activity_checkpoint=args.activity_checkpoint, pose_track=args.pose_track)
 
     elif args.mode == "train":
         run_training()

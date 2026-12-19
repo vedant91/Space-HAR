@@ -35,6 +35,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--video", required=True)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--pose-track", type=Path)
     ap.add_argument("--start-step", type=int, help="First expected step ID in this clip")
     ap.add_argument("--project", type=Path, help="Project JSON for the monitor overlay")
     ap.add_argument("--lstm", default=None, help="checkpoint to serve (default: the promoted model)")
@@ -59,9 +60,9 @@ def main() -> None:
     fps = cap.get(cv2.CAP_PROP_FPS) or 24.0
     total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
 
-    p = HARPipeline(lstm_path=args.lstm, headless=True, enable_voice=False, enable_recording=False,
+    p = HARPipeline(source=args.video, lstm_path=args.lstm, headless=True, enable_voice=False, enable_recording=False,
                     use_threaded=False, show_3d_panel=args.show_3d_panel, viz_3d=args.viz_3d,
-                    detector_weights=args.detector_weights, project=project, start_step=args.start_step)
+                    detector_weights=args.detector_weights, project=project, start_step=args.start_step, pose_track=args.pose_track)
     out = Path(args.out)
     tmp = out.with_suffix(".raw.mp4")
     writer = None
