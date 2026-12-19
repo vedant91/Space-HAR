@@ -39,7 +39,7 @@ from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QColor, QImage, QPixmap
 from PyQt6.QtWidgets import (
     QApplication, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
-    QMainWindow, QVBoxLayout, QWidget,
+    QMainWindow, QVBoxLayout, QWidget, QPushButton,
 )
 
 STATUS_COLORS = {
@@ -54,7 +54,7 @@ STATUS_COLORS = {
 class Dashboard(QMainWindow):
     def __init__(self, gui_queue: "queue.Queue", enable_streaming: bool = False,
                  stream_host: str = STREAM_HOST, stream_port: int = STREAM_PORT,
-                 steps=None, project_name=None):
+                 steps=None, project_name=None, on_confirm=None):
         super().__init__()
         self.gui_queue = gui_queue
         self._on_close = None
@@ -79,6 +79,15 @@ class Dashboard(QMainWindow):
         self.step_list = QListWidget()
         self.step_items = {}
         steps = EXPERIMENT_STEPS if steps is None else steps
+        self.manual_ids = {step["id"] for step in steps if step.get("manual")}
+        self.manual_id = None
+        self.on_confirm = on_confirm
+        self.confirm = QPushButton("Confirm performed by crew")
+        self.confirm.hide()
+        self.confirm.clicked.connect(self._confirm_manual)
+        self.current_label.setWordWrap(True)
+        self.next_label.setWordWrap(True)
+        self.step_list.setWordWrap(True)
         self.step_names = {step["id"]: step["name"] for step in steps}
         self.step_numbers = {step["id"]: step.get("number", step["id"]) for step in steps}
         for step in steps:
@@ -106,6 +115,7 @@ class Dashboard(QMainWindow):
         right.addWidget(self.elapsed_label)
         right.addWidget(self.alert_label)
         right.addWidget(self.step_list, 1)
+        right.addWidget(self.confirm)
 
         left_w = QWidget(); left_w.setLayout(left)
         right_w = QWidget(); right_w.setLayout(right)
@@ -181,9 +191,19 @@ class Dashboard(QMainWindow):
         )
         self.video_label.setPixmap(pixmap)
 
+    def _confirm_manual(self):
+        if self.on_confirm and self.manual_id is not None:
+            self.on_confirm(self.manual_id)
+            self.confirm.setEnabled(False)
+
     def _on_status(self, summary: dict):
         cur = summary.get("current_step")
         nxt = summary.get("next_step")
+        manual_id = cur["id"] if cur and cur.get("manual") else None
+        if self.manual_id != manual_id:
+            self.manual_id = manual_id
+            self.confirm.setVisible(manual_id is not None and self.on_confirm is not None)
+            self.confirm.setEnabled(True)
         self.current_label.setText(
             f"Current: Step {self._number_of(cur['id'])}: {cur['name']}" if cur else "Current: COMPLETE")
         self.next_label.setText(
@@ -214,7 +234,8 @@ class Dashboard(QMainWindow):
             status = status_by_id.get(step_id, "PENDING")
             item.setBackground(QColor(STATUS_COLORS.get(status, "#3a3a3a")))
             item.setForeground(QColor("white"))
-            item.setText(f"{self._number_of(step_id)}. {self.step_names[step_id]}  [{status}]")
+            suffix = " · crew" if step_id in self.manual_ids else ""
+            item.setText(f"{self._number_of(step_id)}. {self.step_names[step_id]}  [{status}{suffix}]")
 
     def _number_of(self, step_id):
         return self.step_numbers.get(step_id, step_id)
@@ -234,7 +255,7 @@ class Dashboard(QMainWindow):
 def launch_qt_dashboard(gui_queue: "queue.Queue", on_close=None,
                         enable_streaming: bool = False,
                         stream_host: str = STREAM_HOST, stream_port: int = STREAM_PORT,
-                        steps=None, project_name=None):
+                        steps=None, project_name=None, on_confirm=None):
     """Blocking call — runs the Qt event loop. Must be called from the main
     thread (Qt/Cocoa requires the GUI event loop own the main thread); run
     the pipeline's capture loop in a background thread instead — see
@@ -242,7 +263,7 @@ def launch_qt_dashboard(gui_queue: "queue.Queue", on_close=None,
     app = QApplication.instance() or QApplication(sys.argv)
     window = Dashboard(gui_queue, enable_streaming=enable_streaming,
                        stream_host=stream_host, stream_port=stream_port,
-                       steps=steps, project_name=project_name)
+                       steps=steps, project_name=project_name, on_confirm=on_confirm)
     if on_close:
         window.set_on_close(on_close)
     window.show()
