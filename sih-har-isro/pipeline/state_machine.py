@@ -126,6 +126,33 @@ class ExperimentStateMachine:
             return self.current_step["id"]
         return -1
 
+    def clear_evidence(self):
+        self._confirm_buffer.clear()
+
+    @property
+    def awaiting_motion(self):
+        return bool(self.current_step and self.current_step.get("action") in (3, 6)
+                    and self.step_records[self.current_step_idx].status == StepStatus.IN_PROGRESS)
+
+    def confirm_pickup_motion(self, step_id, confidence):
+        """Complete a stable pickup only with independent contact and displacement evidence."""
+        if self.expected_step_id == step_id and self.awaiting_motion:
+            self._confirm_step(step_id, confidence)
+
+    def confirm_manual(self, step_id):
+        """Accept only an explicit confirmation for the displayed manual step."""
+        if step_id != self.expected_step_id or not (self.current_step or {}).get("manual"):
+            return False
+        if not self.experiment_started:
+            self.experiment_started = True
+            self.experiment_start_time = time.time()
+        rec = self.step_records[self.current_step_idx]
+        rec.notes = "Confirmed by crew"
+        self.clear_evidence()
+        self._confirm_step(step_id, 0.0)
+        self._confirm_step(step_id, 0.0)
+        return True
+
     def feed_prediction(self, predicted_step_id: int, confidence: float,
                         entropy: Optional[float] = None):
         """
@@ -139,7 +166,7 @@ class ExperimentStateMachine:
         See config.STEP_ENTROPY_MAX for why a top-1 confidence above
         threshold is not always a trustworthy signal on its own.
         """
-        if self.experiment_complete:
+        if self.experiment_complete or self.current_step.get("manual"):
             return
 
         if confidence < STEP_CONFIDENCE_THRESHOLD:
@@ -148,7 +175,7 @@ class ExperimentStateMachine:
         if entropy is not None and entropy > STEP_ENTROPY_MAX:
             return  # Confident top-1, but the rest of the distribution is too spread out to trust
 
-        if predicted_step_id not in self._positions:
+        if predicted_step_id not in self._positions or self.steps[self._positions[predicted_step_id]].get("manual"):
             return  # Idle/unknown
 
         # Start experiment on first confident prediction

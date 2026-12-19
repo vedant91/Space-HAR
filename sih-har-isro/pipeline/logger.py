@@ -99,15 +99,16 @@ class ExperimentLogger:
 
     def log_step_complete(self, step_id: int, step_name: str,
                           confidence: float, duration_sec: float,
-                          recovered: bool = False):
+                          recovered: bool = False, manual: bool = False):
         ts = self._elapsed()
-        status = "RECOVERED" if recovered else "OK"
+        status = "MANUAL" if manual else ("RECOVERED" if recovered else "OK")
         text = (f"[{ts}] [COMPLETE]  Step {step_id:02d} | {step_name:<30} | "
                 f"conf={confidence:.3f} | dur={duration_sec:.1f}s | STATUS={status}")
         entry = {
             "event": "step_complete", "timestamp": ts, "wall_time": datetime.now().isoformat(),
             "step_id": step_id, "step_name": step_name, "confidence": round(confidence, 3),
             "duration_sec": round(duration_sec, 2), "status": status, "recovered": recovered,
+            "confirmation": "crew" if manual else "model",
         }
         self._write(text, entry)
         logger.info("LOG: %s", text)
