@@ -33,3 +33,10 @@ def test_upright_pose_smoke():
     assert out.shape == (FEATURE_DIM,)
     assert np.isfinite(out).all()
     est.close()
+
+
+def test_carry_selftest():
+    # pick -> move -> place for one named object; drift without a hand,
+    # a wrong destination and two look-alike candidates never confirm.
+    from pipeline.carry import _selftest
+    _selftest()
