@@ -514,8 +514,9 @@ def build(dataset_dir: str, out_dir: str, pose_source: str = "mediapipe",
             meta_out["project_id"] = project_id
         if label_names is not None:
             meta_out["label_names"] = label_names
-        (target / "metadata.json").write_text(json.dumps(meta_out, indent=2),
-                                              encoding="utf-8")
+        tmp_meta = target / "metadata.json.tmp"
+        tmp_meta.write_text(json.dumps(meta_out, indent=2), encoding="utf-8")
+        tmp_meta.replace(target / "metadata.json")
         written[split] = {"dir": str(target), **meta_out}
         print(f"{split}: X={X.shape} y={y.shape} takes={meta_out['n_source_takes']}")
 

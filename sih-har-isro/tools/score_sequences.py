@@ -25,9 +25,12 @@ import numpy as np
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
+sys.path.insert(1, str(REPO / "tools"))   # tools/ is not a package, and an unrelated `tools` may be installed
 
-from pipeline.provenance import code_revision, require_same_contract, sha256_file  # noqa: E402
-from tools.promote_model import load_lstm  # noqa: E402
+from pipeline.provenance import (  # noqa: E402
+    code_revision, require_matching_tensors, require_same_contract, sha256_file,
+)
+from promote_model import load_lstm  # noqa: E402
 
 
 def score(checkpoint: Path, sequences: Path, allow_unrecorded: bool = False) -> dict:
@@ -35,6 +38,9 @@ def score(checkpoint: Path, sequences: Path, allow_unrecorded: bool = False) -> 
 
     meta = json.loads((sequences / "metadata.json").read_text(encoding="utf-8"))
     model, ckpt = load_lstm(checkpoint)
+    if meta.get("project_id") != ckpt.get("project_id"):
+        raise ValueError(f"{sequences}: sequence set and checkpoint have different project IDs")
+    require_matching_tensors(sequences, meta)
     unverified = require_same_contract(str(sequences), meta, str(checkpoint), ckpt,
                                        allow_unrecorded)
     x, y, groups = (np.load(sequences / f"{name}.npy")

@@ -20,7 +20,8 @@ import subprocess
 from pathlib import Path
 from typing import Iterable, List, Optional, Sequence, Tuple
 
-from pipeline.features import contract_of
+from config.experiment_config import RACK_FRAME_NORMALIZE
+from pipeline.features import LEGACY_LAYOUT, contract_of
 
 DETECTOR_KEYS = ("detector_backend", "detector_weights_sha256", "detector_thresholds")
 # Fields only a weights-file detector has. HSV's thresholds live in config.
@@ -68,15 +69,46 @@ def detector_contract(detector) -> dict:
             "detector_thresholds": dict(detector.thresholds) if sha else None}
 
 
+def uses_detections(meta: dict) -> bool:
+    """Whether any detector output reaches a model built under this contract:
+    the object slots of a non-legacy layout, or the rack frame, which reads the
+    main-box rectangle. An unrecorded rack flag is served from config, so it
+    counts as the config value."""
+    contract = contract_of(meta)
+    rack = contract["rack_normalized"]
+    return contract["feature_layout"] != LEGACY_LAYOUT or bool(
+        RACK_FRAME_NORMALIZE if rack is None else rack)
+
+
+def require_matching_tensors(directory, meta: dict) -> None:
+    """The manifest's tensor hashes must be the files on disk. Metadata is
+    written after the tensors, so an interrupted rebuild leaves new arrays
+    under the previous build's contract; without this the pair reads as
+    matched. A set with no manifest (older builds) is not checked here: its
+    contract fields are unrecorded and refused upstream."""
+    manifest = meta.get("provenance")
+    if not manifest:
+        return
+    for key, name in (("x_sha256", "X_sequences.npy"), ("y_sha256", "y_labels.npy")):
+        if manifest.get(key) != sha256_file(Path(directory) / name):
+            raise ValueError(f"{directory}: {name} is not the file its metadata.json describes "
+                             f"(interrupted or mixed rebuild). Rebuild with tools/build_sequences.py.")
+
+
 def contract_mismatch(a: dict, b: dict,
                       keys: Optional[Sequence[str]] = None) -> Tuple[List[str], List[str]]:
     """Compare two metadata dicts (checkpoint, sequence metadata.json, or
     detector_contract()) -> (conflicts, unrecorded)."""
     ca, cb = contract_of(a), contract_of(b)
-    hsv = ca["detector_backend"] == cb["detector_backend"] == "HSVBoxDetector"
+    if not (uses_detections(ca) or uses_detections(cb)):
+        skip = DETECTOR_KEYS    # pose only, no rack frame: the detector cannot matter
+    elif ca["detector_backend"] == cb["detector_backend"] == "HSVBoxDetector":
+        skip = _WEIGHTS_KEYS    # HSV has no weights file; its thresholds live in config
+    else:
+        skip = ()
     conflicts, unrecorded = [], []
-    for key in keys or ca:
-        if hsv and key in _WEIGHTS_KEYS:
+    for key in ca if keys is None else keys:
+        if key in skip:
             continue
         va, vb = ca[key], cb[key]
         if va is None or vb is None:

@@ -94,3 +94,26 @@ def test_onnx_and_pt_disagree_refuses_to_start(tmp_path, tiny_lstm_ckpt, monkeyp
     msg = str(exc.value)
     assert "132" in msg and "143" in msg
     assert "not promoted together" in msg
+
+
+def test_same_shape_onnx_from_another_model_refuses_to_start(tmp_path, tiny_lstm_ckpt, monkeypatch):
+    """Equal input dims are not the same model: an ONNX exported from a
+    different checkpoint of the same shape must not be served under this
+    checkpoint's label map and contract."""
+    from train.train_lstm import _export_lstm_onnx
+
+    pt_path = tiny_lstm_ckpt("promoted.pt")
+    onnx_path = tmp_path / "promoted.onnx"
+    monkeypatch.setattr(har_pipeline, "LSTM_PATH", str(pt_path))
+    monkeypatch.setattr(har_pipeline, "LSTM_ONNX_PATH", str(onnx_path))
+
+    _export_lstm_onnx(str(tiny_lstm_ckpt("other.pt")), str(onnx_path))
+    with pytest.raises(RuntimeError, match="not promoted together"):
+        HARPipeline(**_pipeline_kwargs())
+
+    _export_lstm_onnx(str(pt_path), str(onnx_path))   # its own export: served
+    p = HARPipeline(**_pipeline_kwargs())
+    try:
+        assert p.lstm_ort_sess is not None
+    finally:
+        p.close()

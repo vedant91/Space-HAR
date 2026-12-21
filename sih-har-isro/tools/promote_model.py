@@ -43,8 +43,9 @@ sys.path.insert(0, str(REPO))
 from config.experiment_config import (  # noqa: E402
     FRAME_HEIGHT, FRAME_WIDTH, LSTM_ONNX_PATH, LSTM_PATH, SEQUENCE_WINDOW,
 )
-from pipeline.features import LEGACY_LAYOUT, contract_of  # noqa: E402
-from pipeline.provenance import DETECTOR_KEYS, contract_mismatch, detector_contract  # noqa: E402
+from pipeline.provenance import (  # noqa: E402
+    DETECTOR_KEYS, contract_mismatch, detector_contract, uses_detections,
+)
 
 BASELINE_SRC = "lstm_final_rack.pt"
 BASELINE_KEEP = "baseline_rack_0201.pt"
@@ -71,11 +72,10 @@ def load_lstm(ckpt_path: Path):
 
 def check_detector_provenance(ckpt_path: Path, ckpt: dict, allow_unrecorded: bool) -> None:
     """Exit unless the checkpoint provably matches the detector being served."""
-    contract = contract_of(ckpt)
     # ponytail: a pose-only checkpoint with no recorded rack frame is not
     # gated (nothing says a detection reaches it); gate it too if legacy
     # checkpoints are ever promoted for live use again.
-    if contract["feature_layout"] == LEGACY_LAYOUT and not contract["rack_normalized"]:
+    if not uses_detections(ckpt):
         return
     from pipeline.har_pipeline import _make_box_detector
     live = detector_contract(_make_box_detector(FRAME_WIDTH, FRAME_HEIGHT))

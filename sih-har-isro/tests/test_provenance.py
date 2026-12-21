@@ -80,6 +80,15 @@ def test_hsv_has_no_weights_to_record():
     assert contract_mismatch(hsv, dict(hsv)) == ([], [])
 
 
+def test_other_backend_conflicts_and_pose_only_models_ignore_the_detector():
+    hsv = {**CONTRACT, "detector_backend": "HSVBoxDetector"}
+    conflicts, _ = contract_mismatch({**CONTRACT, **YOLO_A}, hsv)
+    assert any("detector_backend" in c for c in conflicts)
+    # No object slots and no rack frame: no detection reaches the model.
+    pose_only = {"feature_layout": "pose132", "sample_every": 1, "rack_normalized": False}
+    assert contract_mismatch(pose_only, {**pose_only, **YOLO_A}) == ([], [])
+
+
 def test_override_accepts_unrecorded_but_never_a_conflict():
     recorded = {**CONTRACT, **YOLO_A}
     with pytest.raises(ValueError, match="unrecorded"):
@@ -142,6 +151,105 @@ def test_error_replay_refuses_an_archive_that_records_no_detector(tmp_path, tiny
         read_split(archive, ckpt)
     x, y, groups = read_split(archive, ckpt, allow_unrecorded=True)
     assert len(x) == len(y) == 6 and groups == {0, 1}
+
+
+def _bundle(path: Path, **detector) -> Path:
+    np.savez_compressed(path, x=np.zeros((2, 30, 143), dtype=np.float32), step=1, source=path.name,
+                        project_id="", layout="pose132+obj11", sample_every=3, rack_normalized=True,
+                        **{key: json.dumps(value) for key, value in detector.items()})
+    return path
+
+
+def test_error_replay_refuses_reviewed_clips_from_another_detector(tmp_path, tiny_lstm_ckpt):
+    """tools/review_activity_clip.py accepts --detector-weights; its windows
+    refit the head, so they are held to the same rule as sequence sets."""
+    reviewed = import_tool("learn_from_errors").reviewed
+    ckpt = torch.load(_stamp(tiny_lstm_ckpt("m.pt"), label_to_idx={1: 0, 2: 1}, **YOLO_A),
+                      map_location="cpu", weights_only=False)
+
+    x, y, sources = reviewed([_bundle(tmp_path / "same.npz", **YOLO_A)], ckpt)
+    assert len(x) == len(y) == 2 and sources == {"same.npz"}
+
+    other = _bundle(tmp_path / "other.npz", **{**YOLO_A, "detector_weights_sha256": SHA_B})
+    with pytest.raises(ValueError, match="different contracts"):
+        reviewed([other], ckpt, allow_unrecorded=True)
+
+    legacy = _bundle(tmp_path / "legacy.npz")       # written before bundles named a detector
+    with pytest.raises(ValueError, match="unrecorded"):
+        reviewed([legacy], ckpt)
+    assert len(reviewed([legacy], ckpt, allow_unrecorded=True)[0]) == 2
+
+
+class YOLOBoxDetector:
+    """Stands in for the real detector where only its identity matters. Named
+    for the class the builder expects under DETECTOR_BACKEND='yolo'."""
+    thresholds = THRESHOLDS
+
+    def __init__(self, sha):
+        self.weights_sha256 = sha
+
+    def detect(self, frame):
+        return []
+
+
+def test_builder_cache_is_keyed_on_detector_identity(make_take, tmp_path, monkeypatch):
+    """The real _frame_inputs: a cache written under one weights file must
+    not be served after the file changes, for detections or for stats."""
+    import pipeline.har_pipeline as har_pipeline
+
+    bs = import_tool("build_sequences")
+    monkeypatch.setattr(bs, "DETECTOR_BACKEND", "yolo")
+    current = {"sha": SHA_A}
+    monkeypatch.setattr(har_pipeline, "_make_box_detector",
+                        lambda w, h: YOLOBoxDetector(current["sha"]))
+    take = make_take(tmp_path / "ds", index=0, n_frames=3)
+    cam = take / "payload_a"
+
+    def run(source):
+        return bs._frame_inputs(str(tmp_path / "ds"), take, cam, source, True)[3]
+
+    # ground-truth pose: nothing to reuse, so a new identity is a plain miss
+    assert run("groundtruth")["cache"] == "miss"
+    hit = run("groundtruth")
+    assert hit["cache"] == "hit" and hit["detector_weights_sha256"] == SHA_A
+    current["sha"] = SHA_B
+    changed = run("groundtruth")
+    assert changed["cache"] == "miss" and changed["detector_weights_sha256"] == SHA_B
+
+    # measured pose: the poses carry over, the detector is run again
+    current["sha"] = SHA_A
+    assert run("mediapipe")["cache"] == "miss"
+    current["sha"] = SHA_B
+    reused = run("mediapipe")
+    assert reused["cache"] == "poses-reused" and reused["detector_weights_sha256"] == SHA_B
+    assert reused["backend"].endswith("(poses reused)")
+
+
+def test_evaluator_refuses_mismatched_and_unrecorded_checkpoints(make_take, tmp_path, tiny_lstm_ckpt,
+                                                                 monkeypatch):
+    """tools/evaluate_real.py produces the accuracy claims. It exits before
+    scoring anything unless the checkpoint provably matches the detector."""
+    import pipeline.har_pipeline as har_pipeline
+
+    evaluate_real = import_tool("evaluate_real")
+    monkeypatch.setattr(har_pipeline, "_make_box_detector", lambda w, h: YOLOBoxDetector(SHA_A))
+    make_take(tmp_path / "ds", index=0, n_frames=3)
+
+    def run(ckpt, *extra):
+        monkeypatch.setattr("sys.argv", ["evaluate_real.py", "--dataset", str(tmp_path / "ds"),
+                                         "--model", str(ckpt), "--tags", "no-such-tag",
+                                         "--out", str(tmp_path / "report.json"), *extra])
+        evaluate_real.main()
+        return json.loads((tmp_path / "report.json").read_text("utf-8"))
+
+    with pytest.raises(SystemExit, match="different detector"):
+        run(_stamp(tiny_lstm_ckpt("stale.pt"), **{**YOLO_A, "detector_weights_sha256": SHA_B}),
+            "--allow-unrecorded")
+    legacy = tiny_lstm_ckpt("legacy.pt")
+    with pytest.raises(SystemExit, match="does not record"):
+        run(legacy)
+    assert run(legacy, "--allow-unrecorded")["contract_unverified"] == list(YOLO_A)
+    assert run(_stamp(tiny_lstm_ckpt("matched.pt"), **YOLO_A))["contract_unverified"] == []
 
 
 def test_promotion_requires_the_served_detector(tmp_path, tiny_lstm_ckpt):
@@ -246,3 +354,32 @@ def test_build_train_score_chain_carries_the_manifest(make_take, tmp_path, monke
         json.dumps({**held, "detector_weights_sha256": SHA_B}), encoding="utf-8")
     with pytest.raises(ValueError, match="different contracts"):
         score(candidate, holdout, allow_unrecorded=True)
+
+
+def test_stale_tensors_under_new_metadata_and_foreign_project_are_refused(tmp_path, tiny_lstm_ckpt):
+    """An interrupted rebuild leaves new arrays beside the previous metadata;
+    the manifest hash is what makes that visible."""
+    score = import_tool("score_sequences").score
+    ckpt = _stamp(tiny_lstm_ckpt("m.pt"), **YOLO_A)
+    folder = _seq_dir(tmp_path / "seq", {**CONTRACT, **YOLO_A})
+    meta = json.loads((folder / "metadata.json").read_text("utf-8"))
+    meta["provenance"] = {"x_sha256": sha256_file(folder / "X_sequences.npy"),
+                          "y_sha256": sha256_file(folder / "y_labels.npy")}
+    (folder / "metadata.json").write_text(json.dumps(meta), encoding="utf-8")
+    assert score(ckpt, folder)["windows"] == 6
+
+    np.save(folder / "X_sequences.npy", np.ones((6, 30, 143), dtype=np.float32))   # rebuilt, metadata not
+    with pytest.raises(ValueError, match="metadata.json describes"):
+        score(ckpt, folder)
+
+    other = _seq_dir(tmp_path / "other", {**CONTRACT, **YOLO_A, "project_id": "someone-else"})
+    with pytest.raises(ValueError, match="project IDs"):
+        score(ckpt, other)
+
+
+def test_legacy_rack_checkpoint_is_gated_by_the_config_rack_default(tmp_path, tiny_lstm_ckpt):
+    """Unrecorded rack flag: the runtime applies config's rack frame, which
+    reads detector output, so the checkpoint cannot skip the detector gate."""
+    from pipeline.provenance import uses_detections
+    assert uses_detections({"feature_layout": "pose132"})                       # config default: on
+    assert not uses_detections({"feature_layout": "pose132", "rack_normalized": False})

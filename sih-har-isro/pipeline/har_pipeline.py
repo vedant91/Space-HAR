@@ -684,6 +684,8 @@ class HARPipeline:
                     f"{LSTM_ONNX_PATH} takes {onnx_dim}-dim frames but {LSTM_PATH} records "
                     f"layout {self.feature_layout!r} ({LAYOUT_DIMS[self.feature_layout]}-dim): "
                     f"the pair was not promoted together.")
+            if self.lstm_ort_sess is not None:
+                self._require_promoted_pair(ckpt)
         elif self.lstm_ort_sess is not None:
             # No .pt: nothing records a contract, so it can only be legacy.
             self._adopt_contract(LSTM_ONNX_PATH, None, onnx_dim)
@@ -704,6 +706,28 @@ class HARPipeline:
                 logger.warning("LSTM load failed: %s", e)
         elif self.lstm_ort_sess is None:
             logger.warning("LSTM not found at %s — train first.", LSTM_PATH)
+
+    def _require_promoted_pair(self, ckpt: dict):
+        """The ONNX graph must be this checkpoint. Equal input dims do not
+        show that: a retrain that refreshed only one of the two files leaves
+        another generation's graph under this checkpoint's labels and
+        contract. Same probe tools/promote_model.py releases on."""
+        from train.train_lstm import HARLSTMClassifier
+        reference = HARLSTMClassifier(
+            feature_dim=ckpt["feature_dim"], hidden_size=ckpt["hidden_size"],
+            num_layers=ckpt["num_layers"], num_classes=ckpt["num_classes"])
+        reference.load_state_dict(ckpt["model_state"])
+        reference.eval()
+        probe = np.random.default_rng(0).standard_normal(
+            (1, SEQUENCE_WINDOW, int(ckpt["feature_dim"]))).astype(np.float32)
+        got = self.lstm_ort_sess.run(None, {self.lstm_ort_sess.get_inputs()[0].name: probe})[0]
+        with torch.no_grad():
+            want = reference(torch.from_numpy(probe)).numpy()
+        if got.shape != want.shape or not np.allclose(got, want, atol=1e-3):
+            raise RuntimeError(
+                f"{LSTM_ONNX_PATH} is not the model in {LSTM_PATH} (outputs differ on the same "
+                f"window): the pair was not promoted together. Run tools/promote_model.py on "
+                f"the checkpoint.")
 
     def _load_cnn(self):
         # CNN (ONNX preferred for speed) — only loaded eagerly when the

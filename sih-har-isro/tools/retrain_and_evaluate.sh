@@ -69,7 +69,9 @@ BASELINE="${BASELINE:-models/lstm_final_rack.pt}"   # published 0.201 held-out
 # dataset never overwrites another's sequences, model or reports.
 NAME="$(basename "$DATASET")"
 SEQ_DIR="dataset/seq_${NAME}"
-MODEL="models/lstm_${NAME}.pt"
+# Never models/: for the dataset behind the deployed model that is the live LSTM_PATH,
+# and training saves (and exports its ONNX) over it before any gate has run.
+MODEL="runs/retrain_${NAME}/lstm_${NAME}.pt"
 LOG="logs/real_eval_${NAME}"
 
 command -v "$PY" >/dev/null 2>&1 || [ -x "$PY" ] || { echo "python not found at $PY"; exit 1; }
@@ -127,14 +129,14 @@ echo
 echo "══════════════════════════════════════════════════════════════"
 echo " 3/4  Scoring against rendered video with independent truth"
 echo "══════════════════════════════════════════════════════════════"
-score() {  # score <model> <tags> <out.json> <label>
+score() {  # score <model> <tags> <out.json> <label> [extra evaluate_real args]
     "$PY" tools/evaluate_real.py \
         --dataset "$DATASET" \
         --model "$1" \
         --tags "$2" \
         --rack-normalize \
         --out "$3" \
-        --label "$4"
+        --label "$4" "${@:5}"
 }
 score "$MODEL" "$TRAIN_TAGS" "${LOG}_train.json"   "$NAME train takes ($TRAIN_TAGS)"
 score "$MODEL" "$HOLDOUT"    "${LOG}_holdout.json" "$NAME holdout takes ($HOLDOUT)"
@@ -147,7 +149,9 @@ echo "════════════════════════�
 # The published 0.201 was measured on a different holdout, so it is not
 # comparable to this run's holdout column. Re-score the baseline here.
 if [ -f "$BASELINE" ]; then
-    score "$BASELINE" "$HOLDOUT" "${LOG}_baseline_holdout.json" "baseline $BASELINE on $NAME holdout"
+    # The published baseline predates recorded detector identity.
+    score "$BASELINE" "$HOLDOUT" "${LOG}_baseline_holdout.json" "baseline $BASELINE on $NAME holdout" \
+        --allow-unrecorded
 else
     echo "[!] no baseline at $BASELINE - baseline column will read n/a"
 fi

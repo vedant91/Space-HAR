@@ -131,6 +131,56 @@ plan. What they do show:
   marked absent 159 correct (21.6%), pose zeroed 97 (13.2%), only the two
   wrist-to-box distances removed 245 (33.3%).
 
+## Independent synthetic audit (8 takes, unseen seeds and attitudes)
+
+`blender/render_dataset.py --plan audit`: seeds 800-807 and attitudes (roll 15,
+120, -150; yaw 30, -90; pitch 45, -60; dim light at roll 135) that no other
+plan contains, so no checkpoint trained from `--plan core` has seen these
+performances. Same renderer, same scripted 8-step protocol, same camera.
+Scored by the shipped checkpoint through the shipped detector (`--allow-unrecorded`
+for the legacy checkpoint, as above).
+
+| Take | Windows correct | Steps completed by the state machine |
+|---|---:|---|
+| `audit_roll_15` | 135 / 207 (65%) | 4, stalled |
+| `audit_roll_120` | 185 / 221 (84%) | all 8 |
+| `audit_roll_-150` | 72 / 199 (36%) | 2, stalled |
+| `audit_yaw_30` | 154 / 198 (78%) | 2, stalled |
+| `audit_yaw_-90` | 77 / 184 (42%) | 2, stalled |
+| `audit_pitch_45` | 42 / 186 (23%) | 2, stalled |
+| `audit_pitch_-60` | 135 / 172 (78%) | all 8 |
+| `audit_dim_135` | 101 / 189 (53%) | 3, stalled |
+| pooled | **901 / 1,556 (57.9%)**, take mean 57.4% | **2 of 8 procedures complete** |
+
+Both scoring paths agree (901 / 1,556). Chance is 12.5%. Wilson 95% interval on
+the pooled window rate is roughly 55-60%, but windows of one take overlap and
+share a performance, so the interval that matters is across takes: per-take
+accuracy ranges 23-84% over 8 takes.
+
+Reading it:
+
+- **81.7% on the regenerated default held-out takes was optimistic.** Those
+  takes share seeds with the plan the model was trained from, and three of four
+  scored 100%. On performances it cannot have seen, the same checkpoint scores
+  57.9%, and the state machine stalls (holds rather than granting credit) in 6
+  of 8 takes. Quote the audit figure, not the matched-takes figure, as the
+  synthetic generalisation number.
+- **No failure was a false completion.** Every stalled take held at an early
+  step; none reported a step that did not happen. That is the state machine's
+  gating working on a weak classifier, not evidence the classifier is adequate.
+- **Out-of-plane attitudes are worst** (pitch 45: 23%, yaw -90: 42%), and
+  `audit_roll_-150` shows the roll cases are not solved either.
+- On ground-truth pose with the same detections the model scores 26.3% (the
+  oracle column in `eval_audit.json`): the model is fitted to MediaPipe's
+  output and not to body pose, as in the matched-take ablation.
+
+Ablation on these 1,556 windows: full 901; boxes marked absent 247; pose zeroed
+216; wrist-to-box distance removed 315.
+
+Not shown: whether more diverse training takes close the gap. Training on a
+wider cohort and re-scoring on this audit is the next experiment; the audit
+takes must stay out of any training set.
+
 ## What changed
 
 | Before | After |
@@ -145,6 +195,11 @@ plan. What they do show:
 | `tools/evaluate_real.py` reports carried no model or detector identity | `model_sha256`, `code_revision`, `detector`, `contract_unverified` |
 | Rendered takes did not record camera pose or Blender version | `meta.json` has `blender_version` and per camera `matrix_world`, `lens_mm`, `sensor_width_mm` |
 | Parity test compared empty measurements | Compares detected poses and boxes, and fails if it ever stops doing so |
+| `tools/evaluate_real.py` scored any checkpoint, on `--pose-source hmr` too | One check before the first take, both pose sources: refuses a recorded detector mismatch, refuses unrecorded fields without `--allow-unrecorded`. `tools/retrain_and_evaluate.sh` passes it only for the published baseline |
+| Reviewed-clip bundles (`review_activity_clip.py`) carried no detector | They record it; `learn_from_errors.py` holds them to the same rule as sequence sets |
+| Runtime compared the ONNX graph to its `.pt` by input size only | Also runs one probe window through both and refuses a pair whose outputs differ |
+| `tools/retrain_and_evaluate.sh` for `blender_core` wrote the live `models/lstm_blender_core.pt`, and training exported over the live ONNX before any gate ran | Candidates go to `runs/retrain_<name>/`; promotion stays the only path to `models/` |
+| Manifest tensor hashes were never compared with the files | `score_sequences`, `learn_from_errors` and `train_lstm` refuse a set whose arrays differ from its manifest; `metadata.json` is written by temp file and replace. `score_sequences` also refuses mixed project IDs |
 
 Shipped weights are unchanged. No model was retrained or promoted.
 
@@ -184,17 +239,30 @@ python tools/score_sequences.py models/lstm_blender_core.pt dataset/seq_blender_
 
 - **Real-world accuracy.** No labelled real footage exists in this checkout.
   Every number above is a Blender render of a scripted protocol.
-- **Whether the shipped checkpoint's held-out takes were held out.** It carries
-  no training manifest. The regenerated `orient_180`, `orient_-60`, `yaw_90`
-  and `pitch_60` takes share seeds with whatever it was trained on, so they are
-  matched data, not proven-independent data. The `audit` plan exists for that
-  reason: seeds and attitudes used by no other plan.
+- **What the shipped checkpoint was trained on.** It carries no training
+  manifest. Its recorded `val_acc` is exactly 1015/1346. The previous
+  checkpoint's is exactly 563/773, and 773 is the window count of takes
+  {2, 7, 11, 14}, which is what the trainer's seeded group split selects from
+  the 16 training takes with the default holdout applied: that one was trained
+  as documented. For the shipped checkpoint no combination of the plan's take
+  groups (16 training takes, with or without the 4 default held-out takes, the
+  skip/recover takes, the unseen-camera take and the 10 dense-roll takes)
+  gives a 1,346-window validation split under the same seed. Its training set
+  is therefore not reproducible from this repository, and whether takes 4, 6
+  and 13 were training takes cannot be determined. The regenerated
+  `orient_180`, `orient_-60`, `yaw_90` and `pitch_60` takes are matched data,
+  not proven-independent data. The `audit` plan exists for that reason.
 - **The exact windows the shipped checkpoint was trained on.** They exist only
   on the machine that ran the retrain. The reconstruction here matches the
   detector and code path, not the bytes.
-- **Review bundles.** `tools/review_activity_clip.py` output does not carry
-  detector identity yet; a clip extracted with `--detector-weights` is not
-  refused by `learn_from_errors.py`.
+- **Two residual gaps, found by review and not fixed here.** The detector
+  that is gated and the one each take is scored through are separate
+  instances, and the weights are hashed and then re-opened to load, so weights
+  replaced mid-run are reported under the old identity
+  (`tools/evaluate_real.py`, `pipeline/yolo_detector.py`). The builder's pose
+  cache is keyed on frame count and last-frame mtime, not frame content, and
+  an error-replay checkpoint inherits its parent's `training_data` manifest
+  unchanged.
 - **Pose-cache reuse after this change.** Caches built with the HSV detector
   are keyed differently and rebuild once. YOLO caches keep their poses and only
   re-run the detector.

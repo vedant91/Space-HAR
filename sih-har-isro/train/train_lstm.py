@@ -49,7 +49,7 @@ from config.experiment_config import (
 )
 from config.project import Project, load_project
 from pipeline.features import LAYOUT_DIMS, contract_of  # noqa: E402
-from pipeline.provenance import sha256_file  # noqa: E402
+from pipeline.provenance import require_matching_tensors, sha256_file  # noqa: E402
 
 # The deployed model input: pose + object channels (config.MODEL_FEATURE_DIM,
 # 143). Other layouts still train (e.g. the pose-only baseline), but the live
@@ -208,6 +208,7 @@ def train_model(data_dir: str = "dataset/skeleton_sequences",
     pose_rec = {k: data_meta[k] for k in ("pose_source", "hmr_backend") if k in data_meta}
     # Which tensors, from which source takes, this checkpoint was fitted to:
     # hashed here from the files actually loaded, with the builder's manifest.
+    require_matching_tensors(data_dir, data_meta)
     training_data = {"x_sha256": sha256_file(X_path), "y_sha256": sha256_file(y_path),
                      "manifest": data_meta.get("provenance")}
     if LAYOUT_DIMS.get(contract["feature_layout"]) != X.shape[-1]:

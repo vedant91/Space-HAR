@@ -10,13 +10,14 @@ from torch.nn import functional as F
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.promote_model import load_lstm
-from pipeline.provenance import require_same_contract
+from pipeline.provenance import DETECTOR_KEYS, require_matching_tensors, require_same_contract
 
 
 def read_split(path, checkpoint, allow_unrecorded=False):
     meta = json.loads((path / "metadata.json").read_text())
     if meta.get("project_id") != checkpoint.get("project_id"):
         raise ValueError(f"{path}: sequence set and checkpoint have different project IDs")
+    require_matching_tensors(path, meta)
     # Fail closed: a field the archive never recorded is not a match. Replay
     # on tensors from another detector generation fits the head to noise.
     require_same_contract(str(path), meta, "the checkpoint", checkpoint, allow_unrecorded)
@@ -31,12 +32,17 @@ def read_split(path, checkpoint, allow_unrecorded=False):
     return torch.from_numpy(x).float(), y, set(groups.tolist())
 
 
-def reviewed(paths, checkpoint):
+def reviewed(paths, checkpoint, allow_unrecorded=False):
     windows, labels, sources = [], [], set()
     for path in paths:
         with np.load(path) as bundle:
             source = str(bundle["source"])
             sources.add(source)
+            # A clip extracted with other --detector-weights is another feature
+            # generation, exactly like a stale sequence set.
+            detector = {key: json.loads(str(bundle[key])) for key in DETECTOR_KEYS if key in bundle}
+            require_same_contract(str(path), {**checkpoint, **dict.fromkeys(DETECTOR_KEYS), **detector},
+                                  "the checkpoint", checkpoint, allow_unrecorded, DETECTOR_KEYS)
             expected = {"project_id": checkpoint.get("project_id", ""), "layout": checkpoint["feature_layout"],
                         "sample_every": checkpoint["sample_every"], "rack_normalized": checkpoint["rack_normalized"]}
             if any(bundle[key].item() != value for key, value in expected.items()):
@@ -68,8 +74,8 @@ def learn(checkpoint, training, audit, output, corrections=(), review_audit=(),
     if corrections or review_audit:
         if not corrections or not review_audit:
             raise ValueError("Supply both training corrections and independently reviewed audit videos")
-        correction_x, correction_y, sources = reviewed(corrections, ckpt)
-        clip_x, clip_y, audit_sources = reviewed(review_audit, ckpt)
+        correction_x, correction_y, sources = reviewed(corrections, ckpt, allow_unrecorded)
+        clip_x, clip_y, audit_sources = reviewed(review_audit, ckpt, allow_unrecorded)
         if sources & audit_sources:
             raise ValueError("Training and audit contain the same video")
         with torch.no_grad():
