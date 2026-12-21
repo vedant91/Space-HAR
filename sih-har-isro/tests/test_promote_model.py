@@ -32,7 +32,7 @@ def test_promote_creates_baseline_once(tmp_path, tiny_lstm_ckpt):
     ckpt = tiny_lstm_ckpt("candidate.pt", feature_dim=132, hidden_size=4, num_layers=1,
                           num_classes=2, feature_layout=None, sample_every=None,
                           rack_normalized=None)
-    promote_model.promote(ckpt, models_dir)
+    promote_model.promote(ckpt, models_dir, allow_unrecorded=True)
 
     baseline = models_dir / "baseline_rack_0201.pt"
     assert baseline.exists()
@@ -42,7 +42,7 @@ def test_promote_creates_baseline_once(tmp_path, tiny_lstm_ckpt):
     ckpt2 = tiny_lstm_ckpt("candidate2.pt", feature_dim=132, hidden_size=4, num_layers=1,
                            num_classes=2, feature_layout=None, sample_every=None,
                            rack_normalized=None)
-    promote_model.promote(ckpt2, models_dir)
+    promote_model.promote(ckpt2, models_dir, allow_unrecorded=True)
     assert baseline.read_bytes() == first_bytes
 
 
@@ -55,7 +55,7 @@ def test_promote_refuses_without_baseline_present(tmp_path, tiny_lstm_ckpt):
                           num_classes=2, feature_layout=None, sample_every=None,
                           rack_normalized=None)
     with pytest.raises(SystemExit) as exc:
-        promote_model.promote(ckpt, models_dir)
+        promote_model.promote(ckpt, models_dir, allow_unrecorded=True)
     assert "baseline" in str(exc.value)
 
 
@@ -67,7 +67,7 @@ def test_promote_writes_self_contained_matching_onnx(tmp_path, tiny_lstm_ckpt):
     ckpt = tiny_lstm_ckpt("candidate.pt", feature_dim=132, hidden_size=4, num_layers=1,
                           num_classes=2, feature_layout=None, sample_every=None,
                           rack_normalized=None)
-    promote_model.promote(ckpt, models_dir)
+    promote_model.promote(ckpt, models_dir, allow_unrecorded=True)
 
     from config.experiment_config import LSTM_ONNX_PATH, LSTM_PATH, SEQUENCE_WINDOW
     from pathlib import Path
@@ -108,5 +108,5 @@ def test_promote_refuses_mismatched_onnx_beside_checkpoint(tmp_path, tiny_lstm_c
     _export_lstm_onnx(str(other), str(ckpt.with_suffix(".onnx")))
 
     with pytest.raises(SystemExit) as exc:
-        promote_model.promote(ckpt, models_dir)
+        promote_model.promote(ckpt, models_dir, allow_unrecorded=True)
     assert "not this checkpoint" in str(exc.value)

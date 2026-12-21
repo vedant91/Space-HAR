@@ -1,6 +1,7 @@
 """Extract labeled activity windows from a visually reviewed video interval (seconds)."""
 import argparse
 import hashlib
+import json
 import math
 from pathlib import Path
 import sys
@@ -11,6 +12,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from config.project import load_project
 from pipeline.har_pipeline import HARPipeline
+from pipeline.provenance import detector_contract
 
 
 def extract(video, step, start, end, output, detector_weights=None, project=None):
@@ -47,7 +49,10 @@ def extract(video, step, start, end, output, detector_weights=None, project=None
             np.savez_compressed(stream, x=windows, step=step, source=digest,
                                 project_id=project.id if project else "", layout=p.feature_layout,
                                 sample_every=p.sample_every, rack_normalized=p.rack_normalizer is not None,
-                                start=start, end=end)
+                                start=start, end=end,
+                                # which detector filled these windows (JSON: one may be None)
+                                **{key: json.dumps(value)
+                                   for key, value in detector_contract(p.hsv_detector).items()})
         print(f"{len(windows)} reviewed windows saved to {output}")
     finally:
         cap.release()

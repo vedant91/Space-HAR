@@ -53,6 +53,7 @@ from pipeline.rack_frame import RackFrameNormalizer
 from pipeline.features import (
     SampleWindow, LAYOUT_DIMS, build_frame_features, contract_of,
 )
+from pipeline.provenance import DETECTOR_KEYS, contract_mismatch, detector_contract
 from pipeline.state_machine import ExperimentStateMachine, StepRecord
 from pipeline.voice_alert import VoiceAlertSystem
 from pipeline.logger import ExperimentLogger
@@ -408,6 +409,7 @@ class HARPipeline:
         self._announced_hold_step = None
         self.exp_logger = ExperimentLogger(total_steps=self.state_machine.total_steps,
                                              project_name=project.name if project else None)
+        self._explicit_detector_weights = detector_weights is not None
         if self.transfer:
             self.hsv_detector = self.transfer.tags
         elif detector_weights is None:
@@ -567,6 +569,26 @@ class HARPipeline:
                 f"runtime serves {live_detector!r} (config DETECTOR_BACKEND). Same object "
                 f"feature slots, different distribution: refusing to run rather than "
                 f"degrade silently. Rebuild sequences with the current detector and retrain.")
+        # Same class, other weights: a re-trained YOLO keeps the backend name
+        # and still shifts the object slots (the 2026-09-30 retrain did exactly
+        # this to the cached sequences). The default detector must be the one
+        # the model was trained on; --detector-weights is a deliberate
+        # experiment, so it runs, flagged on the banner.
+        weights_note = ""
+        if trained_detector is not None:
+            conflicts, unrecorded = contract_mismatch(
+                contract, detector_contract(self.hsv_detector), DETECTOR_KEYS[1:])
+            if conflicts and not self._explicit_detector_weights:
+                raise RuntimeError(
+                    f"{name}: trained on different detector weights than this runtime "
+                    f"serves ({'; '.join(conflicts)}). Rebuild sequences with the current "
+                    f"detector and retrain, or restore the detector it was trained on.")
+            if conflicts:
+                weights_note = " | DETECTOR WEIGHTS DIFFER FROM TRAINING"
+                logger.warning("%s: %s", name, "; ".join(conflicts))
+            elif unrecorded:
+                logger.warning("%s: %s unrecorded - cannot verify it was trained on the "
+                               "detector weights now loaded.", name, ", ".join(unrecorded))
         layout = contract["feature_layout"]
         want = LAYOUT_DIMS.get(layout)
         if want is None or (input_dim is not None and int(input_dim) != want):
@@ -586,7 +608,8 @@ class HARPipeline:
             "" if rack is not None else " (unrecorded, from config)")
         self.model_banner = (
             f"MODEL {Path(name).name} | {layout} ({want}-d) | "
-            f"1 sample / {1000.0 * self.sample_every / FPS:.0f} ms | rack {rack_txt}")
+            f"1 sample / {1000.0 * self.sample_every / FPS:.0f} ms | rack {rack_txt}"
+            f"{weights_note}")
         if self.project is None and (layout != FEATURE_LAYOUT or self.sample_every != SAMPLE_EVERY):
             self.model_banner += " | NOT THE DEPLOYED CONTRACT"
         logger.warning("Serving %s", self.model_banner)
@@ -661,6 +684,8 @@ class HARPipeline:
                     f"{LSTM_ONNX_PATH} takes {onnx_dim}-dim frames but {LSTM_PATH} records "
                     f"layout {self.feature_layout!r} ({LAYOUT_DIMS[self.feature_layout]}-dim): "
                     f"the pair was not promoted together.")
+            if self.lstm_ort_sess is not None:
+                self._require_promoted_pair(ckpt)
         elif self.lstm_ort_sess is not None:
             # No .pt: nothing records a contract, so it can only be legacy.
             self._adopt_contract(LSTM_ONNX_PATH, None, onnx_dim)
@@ -681,6 +706,28 @@ class HARPipeline:
                 logger.warning("LSTM load failed: %s", e)
         elif self.lstm_ort_sess is None:
             logger.warning("LSTM not found at %s — train first.", LSTM_PATH)
+
+    def _require_promoted_pair(self, ckpt: dict):
+        """The ONNX graph must be this checkpoint. Equal input dims do not
+        show that: a retrain that refreshed only one of the two files leaves
+        another generation's graph under this checkpoint's labels and
+        contract. Same probe tools/promote_model.py releases on."""
+        from train.train_lstm import HARLSTMClassifier
+        reference = HARLSTMClassifier(
+            feature_dim=ckpt["feature_dim"], hidden_size=ckpt["hidden_size"],
+            num_layers=ckpt["num_layers"], num_classes=ckpt["num_classes"])
+        reference.load_state_dict(ckpt["model_state"])
+        reference.eval()
+        probe = np.random.default_rng(0).standard_normal(
+            (1, SEQUENCE_WINDOW, int(ckpt["feature_dim"]))).astype(np.float32)
+        got = self.lstm_ort_sess.run(None, {self.lstm_ort_sess.get_inputs()[0].name: probe})[0]
+        with torch.no_grad():
+            want = reference(torch.from_numpy(probe)).numpy()
+        if got.shape != want.shape or not np.allclose(got, want, atol=1e-3):
+            raise RuntimeError(
+                f"{LSTM_ONNX_PATH} is not the model in {LSTM_PATH} (outputs differ on the same "
+                f"window): the pair was not promoted together. Run tools/promote_model.py on "
+                f"the checkpoint.")
 
     def _load_cnn(self):
         # CNN (ONNX preferred for speed) — only loaded eagerly when the

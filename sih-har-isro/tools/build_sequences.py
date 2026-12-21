@@ -89,6 +89,15 @@ from config.experiment_config import (  # noqa: E402
 )
 from pipeline.features import LAYOUT_DIMS, build_frame_features, stack_windows  # noqa: E402
 from pipeline.hmr_backend import ROMP_CENTER_THRESH, ROMP_CONTRACT_VERSION  # noqa: E402
+from pipeline.pose_backend import _COMPLEXITY_TO_VARIANT, default_model_path  # noqa: E402
+from pipeline.provenance import (  # noqa: E402
+    DETECTOR_KEYS, code_revision, detector_contract, sha256_file, sha256_files,
+)
+
+MANIFEST_VERSION = 1
+# Cache-key fields that say WHICH weights made the detections. A pose cache
+# differing only in these (old mtime-based id included) still holds the poses.
+_WEIGHTS_KEYS = ("detector_weights_id", "detector_weights_sha256", "detector_thresholds")
 
 # Bump when anything upstream of the cache changes what it would contain
 # (HSV thresholds, pose backend wiring).
@@ -182,18 +191,12 @@ def _frame_inputs(dataset_dir: str, take_dir: Path, cam_dir: Path, pose_source: 
             f"the exact train/serve mismatch this project has already shipped once. Fix the "
             f"detector, don't build data on the fallback.")
 
-    # Weights identity: mtime+size (cheap, no need to hash 18 MB) so a
-    # re-fine-tuned YOLO checkpoint invalidates every cache that used the old
-    # weights, rather than silently scoring/training on stale detections.
-    detector_weights_id = None
-    if detector_backend == "YOLOBoxDetector":
-        # _make_box_detector() never overrides weights, so this is always the
-        # file actually loaded above.
-        from pipeline.yolo_detector import DEFAULT_WEIGHTS
-        wp = Path(DEFAULT_WEIGHTS)
-        if wp.exists():
-            st = wp.stat()
-            detector_weights_id = f"{wp.name}:{st.st_size}:{int(st.st_mtime)}"
+    # Weights identity is the content hash of the file the detector loaded
+    # (plus its class thresholds), so a re-fine-tuned YOLO checkpoint
+    # invalidates every cache that used the old weights and the identity means
+    # the same thing on another machine. It was size+mtime, which a fresh
+    # checkout changes and which never reached a checkpoint.
+    det_id = detector_contract(detector)
 
     key = {"v": CACHE_VERSION, "dataset": str(Path(dataset_dir).resolve()),
            "take": take_dir.name, "camera": cam_dir.name, "pose_source": pose_source,
@@ -202,7 +205,7 @@ def _frame_inputs(dataset_dir: str, take_dir: Path, cam_dir: Path, pose_source: 
            "det_conf": MEDIAPIPE_MIN_DET_CONF, "trk_conf": MEDIAPIPE_MIN_TRK_CONF,
            "upright": bool(upright), "frame_wh": [FRAME_WIDTH, FRAME_HEIGHT],
            "n_frames": len(frames), "last_mtime": frames[-1].stat().st_mtime,
-           "detector_backend": detector_backend, "detector_weights_id": detector_weights_id}
+           **det_id}
     if pose_source == "hmr":   # only for hmr: existing MediaPipe caches keep their digests
         key.update(hmr_backend=HMR_TRAIN_BACKEND, hmr_contract=ROMP_CONTRACT_VERSION,
                    center_thresh=ROMP_CENTER_THRESH)
@@ -216,12 +219,14 @@ def _frame_inputs(dataset_dir: str, take_dir: Path, cam_dir: Path, pose_source: 
             return cached["poses"], cached["dets"], tuple(cached["wh"]), cached["stats"]
     # New YOLO weights change only the detections: with YOLO the pose never
     # depends on them (the upright estimator's hint reads Detection.rect,
-    # which YOLO never sets), so a cache that differs ONLY in
-    # detector_weights_id already holds the exact poses. Reuse them and
-    # re-run just the detector - minutes instead of a full MediaPipe pass.
+    # which YOLO never sets; the HMR branch never sees them), so a cache that
+    # differs ONLY in the weights identity already holds the exact poses.
+    # Reuse them and re-run just the detector - minutes instead of a full
+    # pose pass. This is also what carries caches written under the old
+    # size+mtime identity over to the content hash.
     reuse_poses = None
-    if use_cache and pose_source == "mediapipe" and detector_backend == "YOLOBoxDetector":
-        want = {k: v for k, v in key.items() if k != "detector_weights_id"}
+    if use_cache and pose_source != "groundtruth" and detector_backend == "YOLOBoxDetector":
+        want = {k: v for k, v in key.items() if k not in _WEIGHTS_KEYS}
         for old in sorted((cam_dir / "pose_cache").glob("*.pkl")):
             try:
                 with open(old, "rb") as fh:
@@ -229,17 +234,19 @@ def _frame_inputs(dataset_dir: str, take_dir: Path, cam_dir: Path, pose_source: 
             except Exception:
                 continue
             ck = cand.get("key", {})
-            if ck.get("detector_backend") == "YOLOBoxDetector" and                     {k: v for k, v in ck.items() if k != "detector_weights_id"} == want:
+            if {k: v for k, v in ck.items() if k not in _WEIGHTS_KEYS} == want:
                 reuse_poses = cand["poses"]
+                reuse_backend = str(cand.get("stats", {}).get("backend", "tasks")
+                                    ).removesuffix(" (poses reused)")
                 break
     if reuse_poses is not None:
         t0 = time.time()
         dets_all = [detector.detect(to_frame_size(cv2.imread(str(f)))) for f in frames[:len(reuse_poses)]]
         stats = {"frames": len(reuse_poses), "pose_detected": int(np.any(reuse_poses, axis=1).sum()),
                  "detect_rate": round(float(np.any(reuse_poses, axis=1).mean()), 4),
-                 "seconds": round(time.time() - t0, 1), "backend": "tasks (poses reused)",
-                 "upright": bool(upright), "detector_backend": detector_backend,
-                 "detector_weights_id": detector_weights_id}
+                 "seconds": round(time.time() - t0, 1),
+                 "backend": f"{reuse_backend} (poses reused)",
+                 "upright": bool(upright), **det_id}
         cache_path.parent.mkdir(exist_ok=True)
         tmp = cache_path.with_suffix(".tmp")
         with open(tmp, "wb") as fh:
@@ -296,8 +303,7 @@ def _frame_inputs(dataset_dir: str, take_dir: Path, cam_dir: Path, pose_source: 
         "backend": ("blender_groundtruth" if gt is not None
                     else hmr.backend_name if hmr is not None else backend.backend_name),
         "upright": bool(upright),
-        "detector_backend": detector_backend,
-        "detector_weights_id": detector_weights_id,
+        **det_id,
     }
     if use_cache:
         cache_path.parent.mkdir(exist_ok=True)
@@ -308,6 +314,30 @@ def _frame_inputs(dataset_dir: str, take_dir: Path, cam_dir: Path, pose_source: 
         tmp.replace(cache_path)
     stats["cache"] = "miss" if use_cache else "off"
     return poses, dets_all, (w, h), stats
+
+
+def _portable(path: Path) -> str:
+    """Path relative to the application when inside it, else its name: a
+    manifest travels with the weights and must not carry a home directory."""
+    app = Path(__file__).resolve().parent.parent
+    path = path.resolve()
+    return path.relative_to(app).as_posix() if path.is_relative_to(app) else path.name
+
+
+def _pose_model_sha256() -> Optional[str]:
+    """Hash of the MediaPipe .task bundle the configured complexity loads."""
+    path = default_model_path(_COMPLEXITY_TO_VARIANT.get(int(MEDIAPIPE_MODEL_COMPLEXITY), "full"))
+    return sha256_file(path) if path is not None else None
+
+
+def _take_sources(take_dir: Path, cam_dir: Path, meta: dict) -> dict:
+    """What a take was at build time: enough to tell, later, whether the
+    frames and labels behind a cached tensor are still the ones on disk."""
+    frames = sorted((cam_dir / "frames").glob("*.png"))
+    return {"seed": meta.get("seed"), "blender_version": meta.get("blender_version"),
+            "meta_sha256": sha256_file(take_dir / "meta.json"),
+            "labels_sha256": sha256_file(cam_dir / "labels.npy"),
+            "frames_sha256": sha256_files(frames)}
 
 
 def take_features(poses: np.ndarray, dets: list, wh: Tuple[int, int],
@@ -351,8 +381,7 @@ def build(dataset_dir: str, out_dir: str, pose_source: str = "mediapipe",
     bucket = {"train": {"x": [], "y": [], "g": []},
               "holdout": {"x": [], "y": [], "g": []}}
     report: List[dict] = []
-    run_detector_backend = None
-    run_detector_weights_id = None
+    run_detector = None
     project_id = None
     label_names = None
 
@@ -408,19 +437,20 @@ def build(dataset_dir: str, out_dir: str, pose_source: str = "mediapipe",
         row = {"take": take_dir.name, "index": meta["index"], "tag": tag,
                "roll": meta.get("body_roll_deg"), "lighting": meta.get("lighting"),
                "distractors": meta.get("distractors"), "camera": loaded["camera"],
-               "windows": int(len(xs)), "split": split, **stats}
+               "windows": int(len(xs)), "split": split, **stats,
+               **_take_sources(take_dir, cam_dir, meta)}
         report.append(row)
-        if run_detector_backend is None:
-            run_detector_backend = stats.get("detector_backend")
-            run_detector_weights_id = stats.get("detector_weights_id")
-        elif stats.get("detector_backend") != run_detector_backend:
+        take_detector = {k: stats.get(k) for k in DETECTOR_KEYS}
+        if run_detector is None:
+            run_detector = take_detector
+        elif take_detector != run_detector:
             # Every take in one build() call shares the same live _make_box_detector
-            # instance/config, so this can only happen if the underlying weights
-            # file changed mid-run - a build that started under one detector must
+            # config, so this can only happen if the underlying weights file
+            # changed mid-run - a build that started under one detector must
             # not silently finish under another.
             raise SystemExit(
-                f"{take_dir.name}: detector_backend changed mid-build "
-                f"({run_detector_backend!r} -> {stats.get('detector_backend')!r}). "
+                f"{take_dir.name}: detector changed mid-build "
+                f"({run_detector!r} -> {take_detector!r}). "
                 f"Something replaced the weights file while this build was running.")
         print(f"  {take_dir.name} tag={tag:16s} -> {len(xs):4d} windows "
               f"[{split}] detect={stats.get('detect_rate')} cache={stats['cache']}",
@@ -428,8 +458,8 @@ def build(dataset_dir: str, out_dir: str, pose_source: str = "mediapipe",
 
     contract = {"feature_layout": layout, "sample_every": int(sample_every),
                 "rack_normalized": bool(rack_normalize),
-                "detector_backend": run_detector_backend,
-                "detector_weights_id": run_detector_weights_id}
+                **(run_detector or dict.fromkeys(DETECTOR_KEYS))}
+    revision = code_revision()
     # pose_source (+ hmr_backend) is what train_lstm copies into the checkpoint
     # and the pipeline checks against the runtime HMR_BACKEND at load.
     if pose_source == "hmr":
@@ -440,6 +470,8 @@ def build(dataset_dir: str, out_dir: str, pose_source: str = "mediapipe",
     else:
         pose_cfg = {"pose_source": pose_source, "pose_complexity": MEDIAPIPE_MODEL_COMPLEXITY,
                     "pose_input_width": POSE_INPUT_WIDTH, "upright": bool(upright)}
+        if pose_source == "mediapipe":
+            pose_cfg["pose_model_sha256"] = _pose_model_sha256()
     written = {}
     for split, target in (("train", out_train), ("holdout", out_test)):
         if not bucket[split]["x"]:
@@ -463,13 +495,28 @@ def build(dataset_dir: str, out_dir: str, pose_source: str = "mediapipe",
             **pose_cfg,
             "class_counts": {int(k): int(v)
                              for k, v in zip(*np.unique(y, return_counts=True))},
+            # The manifest: which source takes, at which content, under which
+            # code, produced these tensors. train_lstm copies it into the
+            # checkpoint; tools/score_sequences.py reports it with every score.
+            "provenance": {
+                "manifest_version": MANIFEST_VERSION,
+                "code_revision": revision,
+                "dataset": _portable(root),
+                "x_sha256": sha256_file(target / "X_sequences.npy"),
+                "y_sha256": sha256_file(target / "y_labels.npy"),
+                "takes": [{k: r.get(k) for k in ("take", "index", "tag", "camera", "seed",
+                                                 "blender_version", "frames", "windows",
+                                                 "meta_sha256", "labels_sha256", "frames_sha256")}
+                          for r in report if r["split"] == split and r["windows"]],
+            },
         }
         if project_id is not None:
             meta_out["project_id"] = project_id
         if label_names is not None:
             meta_out["label_names"] = label_names
-        (target / "metadata.json").write_text(json.dumps(meta_out, indent=2),
-                                              encoding="utf-8")
+        tmp_meta = target / "metadata.json.tmp"
+        tmp_meta.write_text(json.dumps(meta_out, indent=2), encoding="utf-8")
+        tmp_meta.replace(target / "metadata.json")
         written[split] = {"dir": str(target), **meta_out}
         print(f"{split}: X={X.shape} y={y.shape} takes={meta_out['n_source_takes']}")
 

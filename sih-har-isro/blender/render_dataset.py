@@ -162,6 +162,24 @@ def build_plan(name: str) -> list:
             plan.append(dict(base, seed=700 + i, roll=roll, tag=f"orient_{int(roll)}"))
         return plan
 
+    if name == "audit":
+        # Independent synthetic audit. Seeds and attitudes that appear in no
+        # other plan, so no checkpoint trained from `core` has seen these
+        # performances, whichever takes it held out. Evaluation only: a take
+        # from this plan that reaches a training set stops being an audit.
+        base = dict(lighting="nominal", distractors="moderate", sequence=NOMINAL,
+                    cameras=["payload_a"], frames_per_step=120, roll=0.0)
+        return [
+            dict(base, seed=800, roll=15.0, tag="audit_roll_15"),
+            dict(base, seed=801, roll=120.0, tag="audit_roll_120"),
+            dict(base, seed=802, roll=-150.0, tag="audit_roll_-150"),
+            dict(base, seed=803, yaw=30.0, tag="audit_yaw_30"),
+            dict(base, seed=804, yaw=-90.0, tag="audit_yaw_-90"),
+            dict(base, seed=805, pitch=45.0, tag="audit_pitch_45"),
+            dict(base, seed=806, pitch=-60.0, tag="audit_pitch_-60"),
+            dict(base, seed=807, roll=135.0, lighting="dim", tag="audit_dim_135"),
+        ]
+
     raise SystemExit(f"unknown plan '{name}'")
 
 
@@ -239,6 +257,11 @@ def render_take(spec: dict, out_root: Path, resolution, samples: int,
             "frames": int(meta["n_frames"]),
             "pose_2d": "pose_2d.npy",
             "labels": "labels.npy",
+            # Fixed mount: one transform describes the whole take. Recorded so
+            # a regenerated cohort can be proven to share the camera geometry.
+            "matrix_world": [[round(v, 6) for v in row] for row in cam.matrix_world],
+            "lens_mm": cam.data.lens,
+            "sensor_width_mm": cam.data.sensor_width,
         }
 
     payload_hsv = M.verify_payload_hsv()
@@ -261,6 +284,7 @@ def render_take(spec: dict, out_root: Path, resolution, samples: int,
         "resolution": list(resolution),
         "samples": samples,
         "view_transform": scene.view_settings.view_transform,
+        "blender_version": bpy.app.version_string,
         "payload_hsv_check": payload_hsv,
         "per_camera": per_camera,
         "frames_written": bool(write_frames and not gt_only),
@@ -277,7 +301,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="dataset/blender")
     ap.add_argument("--plan", default="smoke",
-                    choices=["smoke", "orientation", "study", "core"])
+                    choices=["smoke", "orientation", "study", "core", "audit"])
     ap.add_argument("--width", type=int, default=960)
     ap.add_argument("--height", type=int, default=540)
     ap.add_argument("--samples", type=int, default=16)

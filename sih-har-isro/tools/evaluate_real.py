@@ -57,6 +57,9 @@ from config.experiment_config import (  # noqa: E402
 from pipeline.features import (  # noqa: E402
     LAYOUT_DIMS, build_frame_features, contract_of, windows,
 )
+from pipeline.provenance import (  # noqa: E402
+    DETECTOR_KEYS, code_revision, contract_mismatch, detector_contract, sha256_file,
+)
 
 NUM_LANDMARKS = 33
 # Landmarks whose accuracy actually matters for this protocol: the arms drive
@@ -447,6 +450,9 @@ def main():
     ap.add_argument("--max-frames", type=int, default=0)
     ap.add_argument("--tags", default="", help="Only evaluate takes with these tags")
     ap.add_argument("--label", default="", help="Free-text label for this run")
+    ap.add_argument("--allow-unrecorded", action="store_true",
+                    help="Legacy override: score a checkpoint that does not record the "
+                         "detector it was trained on. Never overrides a recorded mismatch.")
     ap.add_argument("--pose-source", default="mediapipe", choices=["mediapipe", "hmr"],
                     help="hmr = the trained HMR backend (build_sequences.HMR_TRAIN_BACKEND) "
                          "via tools/build_sequences' HMR pass (the one HMR training used); "
@@ -472,6 +478,27 @@ def main():
     else:
         print(f"[!] No model at {args.model} — pose/HSV metrics only.")
 
+    # Both pose sources take their detections from this one switch. A
+    # checkpoint is scored only through the detector it was trained on: other
+    # weights under the same class name shift the object slots, and the result
+    # would describe neither the model nor the detector.
+    from pipeline.har_pipeline import _make_box_detector
+    served = detector_contract(_make_box_detector(FRAME_WIDTH, FRAME_HEIGHT))
+    unverified = []
+    if runner is not None:
+        trained = {**runner.contract, "rack_normalized": args.rack_normalize}
+        conflicts, unverified = contract_mismatch(trained, served, DETECTOR_KEYS)
+        if conflicts:
+            raise SystemExit(f"refusing: {args.model} was trained on a different detector than "
+                             f"this run scores through ({'; '.join(conflicts)}).")
+        if unverified and not args.allow_unrecorded:
+            raise SystemExit(f"refusing: {args.model} does not record {', '.join(unverified)}, so "
+                             f"nothing shows it was trained on the detector scored through here. "
+                             f"Pass --allow-unrecorded to score a legacy checkpoint knowingly; "
+                             f"the report then lists the fields as contract_unverified.")
+        if unverified:
+            print(f"[!] legacy checkpoint: {', '.join(unverified)} unverified against the detector")
+
     only = {t for t in args.tags.split(",") if t}
     takes = sorted(p for p in Path(args.dataset).glob("take_*") if p.is_dir())
     rows = []
@@ -496,6 +523,10 @@ def main():
     report = {
         "label": args.label,
         "model": args.model,
+        "model_sha256": sha256_file(args.model) if runner else None,
+        "code_revision": code_revision(),
+        "detector": served,
+        "contract_unverified": unverified,
         "model_reported_val_acc": runner.train_val_acc if runner else None,
         "rack_normalize": args.rack_normalize,
         "model_contract": runner.contract if runner else None,

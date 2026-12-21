@@ -19,6 +19,7 @@ much worse failure to debug than one that never started.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import sys
@@ -69,6 +70,10 @@ class YOLOBoxDetector:
                 f"YOLO box weights missing: {weights_path} "
                 f"(train with train/train_yolo_boxes.py, or pass weights=... explicitly)")
 
+        # Content identity of what is actually loaded. Recorded with every
+        # sequence set and checkpoint built on this detector, so a re-trained
+        # weights file under the same name cannot pass for the old one.
+        self.weights_sha256 = hashlib.sha256(weights_path.read_bytes()).hexdigest()
         profile = weights_path.with_suffix(".thresholds.json")
         thresholds = json.loads(profile.read_text(encoding="utf-8")) if conf is None and profile.is_file() else {}
         if any(name not in CLASSES or not 0 < float(value) <= 1 for name, value in thresholds.items()):

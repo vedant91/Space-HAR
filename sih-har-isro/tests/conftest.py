@@ -14,10 +14,6 @@ REPO = Path(__file__).resolve().parent.parent
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-BLENDER_TWIN_FRAMES = sorted(
-    (REPO / "dataset" / "blender_twin" / "raw_frames").glob("frame_*.png")
-)
-
 
 @pytest.fixture
 def repo_root() -> Path:
@@ -123,13 +119,6 @@ def tiny_lstm_ckpt(tmp_path):
         return path
 
     return _make
-
-
-def require_blender_twin_frames(n: int):
-    if len(BLENDER_TWIN_FRAMES) < n:
-        pytest.skip(f"need {n} frames under dataset/blender_twin/raw_frames, "
-                    f"found {len(BLENDER_TWIN_FRAMES)}")
-    return BLENDER_TWIN_FRAMES[:n]
 
 
 def import_tool(name: str):
