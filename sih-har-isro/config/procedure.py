@@ -31,6 +31,109 @@ def transfer_action(line):
     return {"pick up":"pick", "inspect":"check", "examine":"check"}.get(verb,verb)+"_"+color
 
 
+CARRY_PHASES = ("pick", "move", "place")
+_ARTICLES = re.compile(r"\b(the|a|an|my|our)\b")
+_PICK = re.compile(r"(?:pick up|pick|grab|take|lift) (?P<obj>.+?)(?: from (?P<src>.+))?")
+_MOVE = re.compile(r"(?:move|carry|bring|transport|float) (?P<obj>.+?)(?: (?:to|toward|towards|into|onto|in) (?P<dst>.+))?")
+_PLACE = re.compile(r"(?:place|put|set|store|stow|leave|deposit|secure) (?P<obj>.+?) (?:in|on|at|into|onto|to|inside) (?P<dst>.+)")
+
+
+def _name(text):
+    return " ".join(_ARTICLES.sub(" ", re.sub(r"[^a-z0-9]+", " ", text.casefold())).split())
+
+
+def carry_step(line, objects, regions):
+    """One plain-English line -> what the camera must show, or manual review.
+
+    Recognised: "Pick up the laptop [from rack a]", "Move the laptop",
+    "Place the laptop in rack b" (also put / set / store / stow ...). Names
+    must be the project's objects and regions; a recognised sentence naming
+    anything else is an error, never silently manual. A sentence that matches
+    no pattern stays a crew-confirmed step: the camera cannot see "check the
+    seal" or "read the gauge". A destination on "move" is refused, because
+    arrival is only verified by a place step.
+    """
+    text = _name(line)
+    known_objects = {_name(o): o for o in objects}
+    known_regions = {_name(r): r for r in regions}
+
+    def pick_of(group, table, what):
+        key = _name(group)
+        if key not in table:
+            raise ValueError(f"Unknown {what} {group.strip()!r} in {line!r}. Known: {', '.join(sorted(table.values())) or 'none'}.")
+        return table[key]
+
+    for phase, pattern in (("pick", _PICK), ("move", _MOVE), ("place", _PLACE)):
+        match = pattern.fullmatch(text)
+        if not match:
+            continue
+        found = match.groupdict()
+        step = {"phase": phase, "object": pick_of(found["obj"], known_objects, "object")}
+        step["action"] = f"{phase}:{step['object']}"
+        if found.get("src"):
+            step["from"] = pick_of(found["src"], known_regions, "region")
+        if found.get("dst"):
+            if phase == "move":
+                raise ValueError(f"{line!r}: a move is verified by travel only. Verify arrival with a 'Place {step['object']} in {found['dst']}' step.")
+            step["to"] = pick_of(found["dst"], known_regions, "region")
+        return step
+    return {"action": "manual"}
+
+
+def check_carry_order(steps):
+    """Per object: pick, move, place in that order, each at most once."""
+    last = {}
+    for step in steps:
+        if step.get("action") == "manual":
+            continue
+        rank = CARRY_PHASES.index(step["phase"])
+        if rank <= last.get(step["object"], -1):
+            raise ValueError(f"{step['name']!r}: {step['object']} must go pick, move, place, each once. Use crew confirmation for repeats.")
+        last[step["object"]] = rank
+
+
+def parse_region_lines(text):
+    """'rack a: 0.1 0.4 0.4 0.7' per line (spaces or commas) -> {name: [x0, y0, x1, y1]}."""
+    regions = {}
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        name, sep, numbers = line.partition(":")
+        try:
+            box = [float(v) for v in numbers.replace(",", " ").split()]
+        except ValueError:
+            box = []
+        if not sep or not name.strip() or len(box) != 4:
+            raise ValueError(f"Region line {line.strip()!r}: write 'name: x0 y0 x1 y1' with fractions of the image.")
+        if name.strip() in regions:
+            raise ValueError(f"Region {name.strip()!r} is listed twice.")
+        regions[name.strip()] = box
+    return regions
+
+
+def make_carry_procedure(name, instructions, objects, regions, voice=True):
+    """Project JSON for the named-object library. `objects` are names,
+    `regions` maps names to normalised (x0, y0, x1, y1)."""
+    from config.project import check_regions  # one validator for the file and the editor
+    name = name.strip()
+    project_id = re.sub(r"[^a-z0-9]+", "-", name.casefold()).strip("-")
+    lines = [line.strip() for line in instructions.splitlines() if line.strip()]
+    if not project_id or not lines:
+        raise ValueError("Enter a project name with letters or digits and at least one instruction.")
+    objects = [o.strip() for o in objects if o.strip()]
+    if not objects or len({_name(o) for o in objects}) != len(objects):
+        raise ValueError("List each object once, one name per line.")
+    regions = check_regions(regions)
+    steps = []
+    for number, line in enumerate(lines, 1):
+        found = carry_step(line, objects, regions)
+        steps.append({"id": number, "name": line, **{k: v for k, v in found.items() if k in ("action", "from", "to")}})
+    check_carry_order([{**s, **carry_step(s["name"], objects, regions)} for s in steps])
+    return dict(id=project_id, name=name, library="carry", detector=f"{project_id}.detector.pt",
+                objects=objects, regions={k: list(v) for k, v in regions.items()}, steps=steps,
+                voice={"enabled": voice})
+
+
 def make_procedure(name, instructions, voice=True, custom=False, transfer=False):
     name = name.strip()
     project_id = re.sub(r"[^a-z0-9]+", "-", name.casefold()).strip("-")

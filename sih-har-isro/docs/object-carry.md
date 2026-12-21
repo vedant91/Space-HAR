@@ -14,8 +14,8 @@ parameters. Nothing is learned: the verifier has no weights. A new procedure
 needs object names and regions, not new training video. A lost or ambiguous
 detection never advances an event.
 
-Status: a measured prototype, not yet wired into project setup or the live
-dashboard. The detector it was measured with is the shipped payload YOLO
+Status: wired into project setup as the `carry` library (docs/project-setup.md,
+"Name your own objects"); measured below on renders only, not on a real camera. The detector it was measured with is the shipped payload YOLO
 (red, yellow, main box). Open-vocabulary detection is measured below and is
 not good enough yet to replace it.
 
@@ -164,3 +164,26 @@ later step; its confirmations are not checked for timing.
 - Objects other than the three payload boxes: needs the open-vocabulary
   detector above.
 - Long-session false alarms, two people, objects passed between hands.
+
+## A project end to end (`train/experiments/carry_project_demo.py`)
+
+The whole flow through the real code paths, on renders: 50 labelled frames per
+red and yellow box from the core takes (70 frames, exact render boxes standing
+in for hand drawing), `tools/train_objects.py` (55 training frames, 15 held out,
+threshold 0.2 chosen on them: held-out recall 0.96, precision 0.93), a project
+written by `make_carry_procedure` with regions taken from a still of one audit
+camera, then `HARPipeline` frame by frame on the 8 audit takes (seeds and
+attitudes the detector never saw). Steps: pick, move, place the red box; pick,
+move, place the yellow box; one crew-confirmed check.
+
+| Audit take | Steps confirmed by the camera |
+|---|---|
+| roll 15, roll 120, roll -150, yaw 30, pitch -60, dim at roll 135 | 1-5 (all observable steps) |
+| pitch 45 | 1-2 |
+| yaw -90 | 1 |
+
+Step 6 (yellow place) cannot be confirmed on any take: every video ends 0.1-0.2 s
+after it, before the object has rested for 1 s. Step 7 is crew-confirmed by design.
+No take confirmed a step that did not happen; the two failing takes held. Regions
+came from one take's still and held across the others because the camera is fixed.
+Real footage, hand-drawn boxes and a second camera position are untested.

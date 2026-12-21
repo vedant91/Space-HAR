@@ -159,6 +159,86 @@ class CarryVerifier:
         return new
 
 
+class CarryRun:
+    """One CarryVerifier per object of a project, fed from its steps.
+
+    The pick step's `from` region (when given) is where the object is first
+    locked, the place step's `to` region is where it must come to rest.
+    `observe()` returns the events of this frame as step actions
+    ("pick:laptop", "place:laptop") for the state machine.
+    """
+
+    def __init__(self, steps: Sequence[dict], regions: dict):
+        self.regions = {name: Region(name, tuple(box)) for name, box in regions.items()}
+        per = {}
+        for step in steps:
+            if step.get("action") in (None, "manual"):
+                continue
+            slot = per.setdefault(step["object"], {"source": None, "target": Region("image", (0.0, 0.0, 1.0, 1.0))})
+            if "from" in step:
+                slot["source"] = self.regions[step["from"]]
+            if "to" in step:
+                slot["target"] = self.regions[step["to"]]
+        self._per = per
+        self.reset()
+
+    def reset(self) -> None:
+        self.verifiers = {obj: CarryVerifier(obj, slot["target"], slot["source"]) for obj, slot in self._per.items()}
+
+    def observe(self, t: float, detections: Iterable, pose, frame_wh: Tuple[int, int]) -> List[str]:
+        w, h = frame_wh
+        seen = [(d.label, (d.bbox[0] / w, d.bbox[1] / h, d.bbox[2] / w, d.bbox[3] / h)) for d in detections or []]
+        hands = hand_points(pose)
+        return [f"{name}:{obj}" for obj, v in self.verifiers.items() for name in v.update(t, seen, hands)]
+
+
+class ObjectDetector:
+    """pipeline/yolo_detector's Detection interface for a project's own objects.
+
+    The weights are a YOLO model trained by tools/train_objects.py whose class
+    names are the project's object names; every project object must be one of
+    them. Labels are returned as the project spells them.
+    """
+
+    def __init__(self, weights, threshold: float, objects: Sequence[str]):
+        import hashlib
+        import os
+        from pathlib import Path
+
+        from config.procedure import _name
+        from pipeline.yolo_detector import Detection
+
+        self._detection = Detection
+        weights = Path(weights)
+        if not weights.is_file():
+            raise FileNotFoundError(f"Object detector missing: {weights}. Train it with tools/train_objects.py.")
+        self.weights_sha256 = hashlib.sha256(weights.read_bytes()).hexdigest()
+        self.threshold = float(threshold)
+        os.environ.setdefault("YOLO_AUTOINSTALL", "False")   # offline system: never fetch anything
+        os.environ.setdefault("YOLO_OFFLINE", "True")
+        from ultralytics import YOLO
+        self.model = YOLO(str(weights))
+        wanted = {_name(o): o for o in objects}
+        self.labels = {i: wanted[_name(n)] for i, n in self.model.names.items() if _name(n) in wanted}
+        missing = sorted(set(wanted.values()) - set(self.labels.values()))
+        if missing:
+            raise ValueError(f"{weights.name} was not trained for: {', '.join(missing)}. It knows: {', '.join(self.model.names.values())}.")
+        import torch
+        self.device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
+
+    def detect(self, frame_bgr) -> list:
+        result = self.model.predict(frame_bgr, conf=self.threshold, verbose=False, device=self.device)[0]
+        out = []
+        for box in result.boxes:
+            label = self.labels.get(int(box.cls[0]))
+            if label is None:
+                continue
+            x1, y1, x2, y2 = (int(v) for v in box.xyxy[0].tolist())
+            out.append(self._detection(label=label, bbox=(x1, y1, x2, y2), confidence=float(box.conf[0]),
+                                       centroid=((x1 + x2) // 2, (y1 + y2) // 2), area=max(0, x2 - x1) * max(0, y2 - y1)))
+        return out
+
+
 def _selftest() -> None:
     target = Region("tray", (0.6, 0.4, 0.9, 0.7))
     v = CarryVerifier("box", target, Region("rack", (0.1, 0.4, 0.4, 0.7)))

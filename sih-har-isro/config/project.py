@@ -5,7 +5,8 @@ import json
 import math
 from pathlib import Path
 
-from config.procedure import BAS_CHECKPOINT, TRANSFER_CHECKPOINT, bind_action, transfer_action
+from config.procedure import (BAS_CHECKPOINT, TRANSFER_CHECKPOINT, bind_action, carry_step, check_carry_order,
+                              transfer_action)
 from config.experiment_config import VOICE_ENABLED, VOICE_REMINDER_INTERVAL_SEC
 
 
@@ -20,6 +21,7 @@ class Project:
     system_voice: str | None
     piper_model: Path | None
     library: str | None = None
+    carry: dict | None = None     # named-object library: detector, objects, regions
 
     @property
     def label_names(self) -> dict[str, str]:
@@ -41,6 +43,21 @@ def _text(value, field):
     return value.strip()
 
 
+def check_regions(regions) -> dict:
+    """Named areas of the fixed camera image, normalised x0, y0, x1, y1."""
+    if not isinstance(regions, dict):
+        raise ValueError("regions must map names to [x0, y0, x1, y1]")
+    out = {}
+    for name, box in regions.items():
+        _text(name, "region name")
+        ok = (isinstance(box, (list, tuple)) and len(box) == 4
+              and all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in box))
+        if not ok or not (0 <= box[0] < box[2] <= 1 and 0 <= box[1] < box[3] <= 1):
+            raise ValueError(f"region {name!r} must be [x0, y0, x1, y1] with 0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1")
+        out[name] = tuple(float(v) for v in box)
+    return out
+
+
 def load_project(path: str | Path) -> Project:
     path = Path(path).resolve()
     try:
@@ -50,13 +67,22 @@ def load_project(path: str | Path) -> Project:
         project_id = _text(raw.get("id"), "id")
         name = _text(raw.get("name"), "name")
         library = raw.get("library")
-        if library not in (None, "bas", "transfer"):
+        if library not in (None, "bas", "transfer", "carry"):
             raise ValueError("Unknown action library")
         if library and "checkpoint" in raw:
             raise ValueError("Select a library or a trained project checkpoint")
         checkpoint = BAS_CHECKPOINT if library else path.parent / _text(raw.get("checkpoint"), "checkpoint")
         if library == "transfer":
             checkpoint = TRANSFER_CHECKPOINT
+        carry = None
+        if library == "carry":
+            objects = raw.get("objects")
+            if not isinstance(objects, list) or not objects:
+                raise ValueError("objects must be a nonempty list of names")
+            objects = [_text(o, "objects") for o in objects]
+            regions = check_regions(raw.get("regions", {}))
+            checkpoint = path.parent / _text(raw.get("detector"), "detector")
+            carry = {"objects": tuple(objects), "regions": regions, "detector": checkpoint}
         if checkpoint.suffix != ".pt":
             raise ValueError("checkpoint must name the activity classifier's .pt file")
 
@@ -89,9 +115,19 @@ def load_project(path: str | Path) -> Project:
                     entry.update(action=action, required_objects=objects)
                     if action.startswith("check_"):
                         entry.setdefault("voice_cue", name_of_step + ". Turn it, pause, then turn it back.")
+                elif library == "carry":
+                    found = carry_step(name_of_step, carry["objects"], carry["regions"])
+                    if step.get("action", found["action"]) != found["action"]:
+                        raise ValueError("Instruction does not match the requested evidence")
+                    entry.update(found)
+                    if found["action"] == "manual":
+                        entry["manual"] = True
+                        entry["voice_cue"] = f"Step {entry['number']}. {name_of_step}. Confirm manually when done."
+                    else:
+                        entry["required_objects"] = [found["object"]]
                 else:
                     bind_action(entry, step.get("action"))
-                if normalized and "action" in entry and entry["action"] == normalized[-1].get("action"):
+                if normalized and "action" in entry and entry["action"] == normalized[-1].get("action") and library != "carry":
                     raise ValueError("Use crew confirmation for consecutive repeats of the same action")
             elif "action" in step:
                 raise ValueError("Action mappings require the BAS library")
@@ -108,6 +144,12 @@ def load_project(path: str | Path) -> Project:
             raise ValueError("voice.reminder_seconds must be a finite, nonnegative number")
         system_voice = _text(voice["system_voice"], "voice.system_voice") if "system_voice" in voice else None
         piper = path.parent / _text(voice["piper_model"], "voice.piper_model") if "piper_model" in voice else None
-        return Project(project_id, name, tuple(normalized), checkpoint, enabled, interval, system_voice, piper, library)
+        if library == "carry":
+            check_carry_order(normalized)
+            threshold = raw.get("threshold", 0.5)
+            if type(threshold) not in (int, float) or not 0 < threshold <= 1:
+                raise ValueError("threshold must be between 0 and 1")
+            carry["threshold"] = float(threshold)
+        return Project(project_id, name, tuple(normalized), checkpoint, enabled, interval, system_voice, piper, library, carry)
     except (OSError, ValueError) as exc:
         raise ValueError(f"Project {path}: {exc}") from exc

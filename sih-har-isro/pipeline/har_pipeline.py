@@ -372,7 +372,7 @@ class HARPipeline:
             if enable_cnn_ensemble:
                 raise ValueError("The bundled BAS CNN cannot be used with a project classifier")
             self.enable_cnn_ensemble = False
-            lstm_path = str(project.checkpoint)
+            lstm_path = None if project.library == "carry" else str(project.checkpoint)
         self.lstm_path      = lstm_path
         # The model input contract. Config until _load_models() adopts the
         # loaded checkpoint's recorded contract.
@@ -397,6 +397,10 @@ class HARPipeline:
         self.state_machine = ExperimentStateMachine(project.steps if project else None, start_step=start_step)
         self.manual_requests = queue.SimpleQueue()
         self.verifier = ProcedureVerifier(self.state_machine) if project and project.library == "bas" else None
+        self.carry = None
+        if project and project.library == "carry":
+            from pipeline.carry import CarryRun
+            self.carry = CarryRun(project.steps, project.carry["regions"])
         self.transfer = None
         if project and project.library == "transfer":
             from pipeline.transfer import Transfer
@@ -410,6 +414,10 @@ class HARPipeline:
                                              project_name=project.name if project else None)
         if self.transfer:
             self.hsv_detector = self.transfer.tags
+        elif self.carry:
+            from pipeline.carry import ObjectDetector
+            self.hsv_detector = ObjectDetector(project.carry["detector"], project.carry["threshold"],
+                                               project.carry["objects"])
         elif detector_weights is None:
             self.hsv_detector = _make_box_detector(FRAME_WIDTH, FRAME_HEIGHT)
         else:
@@ -528,6 +536,10 @@ class HARPipeline:
         self.model_banner = "MODEL none - no step classifier loaded"
         if self.transfer:
             self.model_banner = "Tagged transfer · pick / check / throw"
+            return
+        if self.carry:
+            self.model_banner = (f"Named objects · pick / move / place · {', '.join(self.project.carry['objects'])} "
+                                 f"· detector {self.project.carry['detector'].name}")
             return
         if self.lstm_path:
             self._load_explicit_lstm(self.lstm_path)
@@ -991,6 +1003,13 @@ class HARPipeline:
         expressed in. `label` (sim/eval only) rides along with the sample.
         Returns the number of samples emitted."""
         self._viz_t = float(t)
+        if getattr(self, "carry", None):
+            while not self.manual_requests.empty():
+                self.state_machine.confirm_manual(self.manual_requests.get_nowait())
+            for action in self.carry.observe(t, self._prev_dets, self._observed_pose, (FRAME_WIDTH, FRAME_HEIGHT)):
+                self._last_pred = self.state_machine.verified_transfer(action, 1.0), 1.0
+            self._guide_waiting(t)
+            return 1
         if getattr(self, "transfer", None):
             event = self.transfer.observe(t)
             if event:
@@ -1258,6 +1277,8 @@ class HARPipeline:
         self.frame_idx = 0
         if getattr(self, "transfer", None):
             self.transfer.reset()
+        if getattr(self, "carry", None):
+            self.carry.reset()
         self._last_pred = (0, 0.0)
         self._observed_pose = None
         self._prev_dets = None            # first frame of a trial gets no pose hint
