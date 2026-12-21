@@ -75,9 +75,39 @@ detections matching no true box. One random draw (seed 0) per size.
   for the trained detector. The trained detector's 94% came from far more
   examples, at a tenth of YOLOE's size.
 
-Not tried: fine-tuning a small plain detector (3 M parameters, like the
-shipped one) from general pretrained weights on N examples, on a CUDA machine;
-a larger input size for the probe; more than one random draw per size.
+### A small plain detector from general weights (YOLO11n)
+
+YOLO11n (2.6 M parameters, `yolo11n.pt` v8.4.0, sha256 `0ebbc80d…`, general
+COCO pretraining, no payload classes), every layer trained for 60 epochs on the
+same frames; about 3 minutes per run on this Mac's GPU. Each model's confidence
+threshold was chosen on 40 core-take validation frames (best F1), then scored
+once on the audit takes. One random draw per size.
+
+| Training frames per box | Threshold | Red recall | Yellow recall | False boxes (red / yellow) |
+|---:|---:|---:|---:|---:|
+| 5 | 0.4 | 0.085 | 0.771 | 151 / 280 |
+| 10 | 0.6 | 0.586 | 0.664 | 64 / 135 |
+| 20 | 0.7 | 0.544 | 0.843 | 0 / 21 |
+| 50 | 0.6 | **0.722** | **0.907** | 18 / 8 |
+| shipped detector (thousands of frames) | 0.25 | 0.938 | 0.987 | 48 / 8 |
+
+This is what matters downstream: the 50-per-box model run through the carry
+verifier on the same 8 audit takes gives pick 7 / 16 (shipped detector 8 / 16),
+move 14 / 16 (15 / 16), place 6 / 8 (6 / 8) and 0 / 16 false places on decoy
+regions (0 / 16). The verifier was tuned with the shipped detector and not
+re-tuned for this one.
+
+So a new object needs on the order of 50 labelled frames, not thousands, for
+the carry checker to work about as it does with the fully trained detector, on
+renders. 5 to 20 frames is not enough and is unstable (thresholds drift from
+0.4 to 0.7 between sizes). Labels here are the renders' exact boxes; hand-drawn
+boxes will be noisier. Real photographs of real objects are untested.
+
+Reproduce: `train/experiments/fewshot_objects.py --shots 5 10 20 50 --modes yolo`,
+then `fewshot_threshold.py 5 10 20 50` and `fewshot_carry.py 50 0.6`.
+
+Not tried: more than one random draw per size; CUDA hardware; hand-labelled
+frames; a larger input size.
 
 ## Measured
 

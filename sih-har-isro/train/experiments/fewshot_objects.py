@@ -8,10 +8,12 @@ rendered audit takes (unseen seeds and attitudes) against their true boxes.
     YOLO_AUTOINSTALL=False YOLO_OFFLINE=True \
     python train/experiments/fewshot_objects.py --shots 5 10 20 50 --out runs/fewshot
 
-Two ways to adapt, both from the same open-vocabulary start:
-  probe  linear probing: only the class-scoring layers train (YOLOE's own
-         recipe for few-shot); everything else stays the pretrained model
-  full   every layer trains
+Ways to adapt:
+  probe  YOLOE-26s, linear probing: only the class-scoring layers train
+         (YOLOE's own recipe for few-shot); everything else stays pretrained
+  full   YOLOE-26s, every layer trains
+  yolo   YOLO11n (2.6 M parameters, general COCO pretraining, no payload
+         classes), every layer trains as an ordinary detector
 
 Synthetic renders only. Labels are the renders' exact boxes, cleaner than a
 person drawing them.
@@ -73,7 +75,13 @@ def pick(pool, shots, rng):
 
 
 def train(mode, data_yaml, out: Path, epochs):
-    from ultralytics import YOLOE
+    from ultralytics import YOLO, YOLOE
+    if mode == "yolo":
+        YOLO(str(BASE.with_name("yolo11n.pt"))).train(
+            data=str(data_yaml), epochs=epochs, imgsz=640, batch=8, workers=0, device="mps",
+            project=str(out.parent), name=out.name, exist_ok=True, plots=False, verbose=False,
+            close_mosaic=0, patience=epochs, seed=0)
+        return out / "weights" / "best.pt"
     from ultralytics.models.yolo.yoloe import YOLOEPESegTrainer, YOLOESegTrainer
 
     model = YOLOE(str(BASE))
