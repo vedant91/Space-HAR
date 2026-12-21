@@ -1,0 +1,189 @@
+# Object carry: pick, move and place for any named object
+
+`pipeline/carry.py` verifies a carry without a per-procedure classifier. It
+follows one named object and the crew member's forearms, and confirms:
+
+| Event | Evidence in the camera |
+|---|---|
+| pick | a forearm or hand point within 0.5 object sizes of the object's box, and the object leaves the place it rested |
+| move | the held object has travelled one object size from where it was picked |
+| place | the object rests inside the target region, untouched, for 1 s |
+
+Which hand does it, which object it is and which regions are involved are
+parameters. Nothing is learned: the verifier has no weights. A new procedure
+needs object names and regions, not new training video. A lost or ambiguous
+detection never advances an event.
+
+Status: wired into project setup as the `carry` library (docs/project-setup.md,
+"Name your own objects"); measured below on renders only, not on a real camera. The detector it was measured with is the shipped payload YOLO
+(red, yellow, main box). Open-vocabulary detection is measured below and is
+not good enough yet to replace it.
+
+## Open-vocabulary detection (YOLOE-26s)
+
+Files, kept out of git under `runs/weights/` (Ultralytics assets v8.4.0):
+`yoloe-26s-seg.pt` (31 MB, sha256 `48f24206…`) and its text encoder
+`mobileclip2_b.ts` (254 MB, sha256 `35d7f213…`).
+
+- **Offline, and the encoder stays on the ground.** Object names are encoded
+  once when a procedure is written (1.2 s for three names on this Mac), then
+  `set_classes` + `save` give a 31 MB model that reloads and runs with no
+  encoder present. The station needs only that file.
+- **Footprint.** About 125–150 MB of GPU memory and 18 ms a frame at 640 px
+  on an Apple M1 Pro GPU (Metal); the shipped payload YOLO uses about 10 MB.
+  An NVIDIA card adds its own CUDA context, not measured here.
+- **Accuracy on the renders is far below the trained detector.** Red box,
+  recall at IoU ≥ 0.5 on the core takes:
+
+  | Detector | Red box recall |
+  |---|---:|
+  | shipped payload YOLO (trained on these renders), conf 0.25 | 186 / 192 (97%) |
+  | YOLOE, text "red box", 640 px, conf 0.25 | 8 / 192 (4%) |
+  | YOLOE, best of 4 wordings × 2 sizes × 2 thresholds | 23 / 64 (36%) |
+  | YOLOE, one example box drawn on another take, best setting | 17 / 46 (37%) |
+
+  On four frames of the AI-generated clips (by eye, no labels) it found the
+  red and yellow boxes in one, missed a held red box in another, missed the
+  large white cooler entirely and labelled mission patches "astronaut".
+
+So naming an object is not enough for reliable confirmations yet.
+
+### Few labelled examples (`train/experiments/fewshot_objects.py`)
+
+YOLOE-26s adapted with N labelled frames per box, taken only from the core
+takes; scored on every 15th frame of the 8 audit takes (353 frames with the
+red box visible, 529 with the yellow). Recall at IoU >= 0.5; false boxes are
+detections matching no true box. One random draw (seed 0) per size.
+
+| Detector | Training frames | Red recall | Yellow recall | False boxes (red / yellow) |
+|---|---:|---:|---:|---:|
+| shipped payload YOLO (thousands of rendered frames) | — | 0.938 | 0.987 | 48 / 8 |
+| YOLOE, names only | 0 | 0.187 | 0.176 | 1 / 26 |
+| YOLOE linear probe, 5 per box | 7 | 0.204 | 0.189 | 2 / 10 |
+| YOLOE linear probe, 10 per box | 15 | 0.275 | 0.221 | 8 / 22 |
+| YOLOE linear probe, 20 per box | 31 | 0.317 | 0.236 | 29 / 93 |
+| YOLOE linear probe, 50 per box | 67 | 0.320 | 0.248 | 45 / 168 |
+| YOLOE full fine-tune, 5 per box | 7 | 0.122 | 0.144 | 0 / 4 |
+
+- Linear probing (only the class-scoring layers train) plateaus near 32% / 25%
+  and adds false boxes as examples grow. It re-scores the boxes YOLOE already
+  proposes; it cannot add the small boxes YOLOE never proposes.
+- Full fine-tuning did not fit on this Mac: the 10-example run reached epoch
+  18 of 60 after 90 minutes with a validation mAP of about 0.001, and was
+  stopped. 20 and 50 were not attempted.
+- So on these renders, 50 labelled frames through YOLOE are not a substitute
+  for the trained detector. The trained detector's 94% came from far more
+  examples, at a tenth of YOLOE's size.
+
+### A small plain detector from general weights (YOLO11n)
+
+YOLO11n (2.6 M parameters, `yolo11n.pt` v8.4.0, sha256 `0ebbc80d…`, general
+COCO pretraining, no payload classes), every layer trained for 60 epochs on the
+same frames; about 3 minutes per run on this Mac's GPU. Each model's confidence
+threshold was chosen on 40 core-take validation frames (best F1), then scored
+once on the audit takes. One random draw per size.
+
+| Training frames per box | Threshold | Red recall | Yellow recall | False boxes (red / yellow) |
+|---:|---:|---:|---:|---:|
+| 5 | 0.4 | 0.085 | 0.771 | 151 / 280 |
+| 10 | 0.6 | 0.586 | 0.664 | 64 / 135 |
+| 20 | 0.7 | 0.544 | 0.843 | 0 / 21 |
+| 50 | 0.6 | **0.722** | **0.907** | 18 / 8 |
+| shipped detector (thousands of frames) | 0.25 | 0.938 | 0.987 | 48 / 8 |
+
+This is what matters downstream: the 50-per-box model run through the carry
+verifier on the same 8 audit takes gives pick 7 / 16 (shipped detector 8 / 16),
+move 14 / 16 (15 / 16), place 6 / 8 (6 / 8) and 0 / 16 false places on decoy
+regions (0 / 16). The verifier was tuned with the shipped detector and not
+re-tuned for this one.
+
+So a new object needs on the order of 50 labelled frames, not thousands, for
+the carry checker to work about as it does with the fully trained detector, on
+renders. 5 to 20 frames is not enough and is unstable (thresholds drift from
+0.4 to 0.7 between sizes). Labels here are the renders' exact boxes; hand-drawn
+boxes will be noisier. Real photographs of real objects are untested.
+
+Reproduce: `train/experiments/fewshot_objects.py --shots 5 10 20 50 --modes yolo`,
+then `fewshot_threshold.py 5 10 20 50` and `fewshot_carry.py 50 0.6`.
+
+Not tried: more than one random draw per size; CUDA hardware; hand-labelled
+frames; a larger input size.
+
+## Measured
+
+Everything below is **synthetic Blender renders**, through the live perception
+(shipped detector and MediaPipe, upright search on). Regions are each box's
+resting place at the start and end of the take, grown by one box size, as an
+operator would draw them. A decoy run gives the same box the *other* box's
+destination; a place there is a false confirmation.
+
+Settings were chosen on the 5 `runs/blender_core_r2` takes (seeds shared with
+the `core` plan) and scored once on the 8 `runs/blender_audit_r1` takes
+(unseen seeds and attitudes). Reproduce:
+
+```sh
+python tools/evaluate_carry.py runs/blender_core_r2 runs/blender_audit_r1 --out runs/carry_eval.json
+```
+
+Audit takes, 16 carries, before and after on the same takes:
+
+| | BAS classifier + state machine | Carry verifier |
+|---|---:|---:|
+| Red pick confirmed | 4 / 8 | 7 / 8 before the true place; 3 / 8 within 1.5 s of first movement |
+| Red place confirmed | 2 / 8 | 6 / 8 |
+| Yellow pick confirmed | 2 / 8 | 8 / 8; 5 / 8 within 1.5 s |
+| Yellow place | 2 / 8 | not scorable: every video ends 0.1–0.2 s after it |
+| False place on a decoy region | not measured | 0 / 16 |
+
+Pick latency on the audit: median 1.37 s after the box first moves (one pick
+0.66 s early, two 3.8–4.5 s late). The box sits inside its container until it
+is lifted out, so it is first detected after it has started moving. The 1.5 s
+window was set before any result; it is reported unchanged.
+
+The BAS column requires its steps in order, so one early stall blocks every
+later step; its confirmations are not checked for timing.
+
+## What limited it
+
+- **Hand position on a bulky suit.** On these renders MediaPipe reports the
+  wrists visible in 21% of frames, with a median error of 0.16 image widths.
+  Contact therefore uses the whole forearm chain (elbows to fingertips) at any
+  visibility. Wider contact zones were worse: a hand hovering near the box
+  counted as holding it, so the box never registered a resting position
+  (sweep on the core takes: pick 8 / 10 at 0.5 sizes, 1 / 10 at 3 sizes).
+- **Objects the detector loses in the tray.** On `yaw_90` and `pitch_60` the
+  red box is not detected once seated, so its place cannot be confirmed.
+- **A hand that stays beside the placed object** delays the place
+  confirmation (3.4 s on `orient_0`).
+- **Out-of-plane attitudes.** Audit `pitch_45` produced no red events at all.
+
+## Not established
+
+- Real footage: none labelled exists here. The 6 AI-generated clips cover only
+  the first steps and carry no labels.
+- Objects other than the three payload boxes: needs the open-vocabulary
+  detector above.
+- Long-session false alarms, two people, objects passed between hands.
+
+## A project end to end (`train/experiments/carry_project_demo.py`)
+
+The whole flow through the real code paths, on renders: 50 labelled frames per
+red and yellow box from the core takes (70 frames, exact render boxes standing
+in for hand drawing), `tools/train_objects.py` (55 training frames, 15 held out,
+threshold 0.2 chosen on them: held-out recall 0.96, precision 0.93), a project
+written by `make_carry_procedure` with regions taken from a still of one audit
+camera, then `HARPipeline` frame by frame on the 8 audit takes (seeds and
+attitudes the detector never saw). Steps: pick, move, place the red box; pick,
+move, place the yellow box; one crew-confirmed check.
+
+| Audit take | Steps confirmed by the camera |
+|---|---|
+| roll 15, roll 120, roll -150, yaw 30, pitch -60, dim at roll 135 | 1-5 (all observable steps) |
+| pitch 45 | 1-2 |
+| yaw -90 | 1 |
+
+Step 6 (yellow place) cannot be confirmed on any take: every video ends 0.1-0.2 s
+after it, before the object has rested for 1 s. Step 7 is crew-confirmed by design.
+No take confirmed a step that did not happen; the two failing takes held. Regions
+came from one take's still and held across the others because the camera is fixed.
+Real footage, hand-drawn boxes and a second camera position are untested.

@@ -36,6 +36,50 @@ by crew**. The session log distinguishes crew and model completion. These steps 
 the interactive dashboard. The classification of an examination gesture alone cannot
 establish the result of a check. Write the result as a separate line.
 
+### Name your own objects (pick, move, place anything)
+
+For objects the BAS and transfer libraries do not know (a laptop, a cable bag, a sample
+tray), select **Named objects and regions**. Nothing about the procedure needs training;
+only the objects do.
+
+1. In the editor list the objects, one per line, and the regions, one per line as
+   `rack a: x0 y0 x1 y1` (fractions of the fixed camera image). **Draw regions on an image…**
+   opens `tools/draw_regions.py` on a still from the camera and fills them in. Regions are
+   areas of the station, so they hold only while the camera stays where the still was taken.
+2. Write the steps in plain English, one per line:
+
+   | Sentence | The camera must show |
+   |---|---|
+   | Pick up the laptop [from rack a] | a hand or forearm on the laptop while it leaves where it rested |
+   | Move the laptop | the held laptop travelled one object size |
+   | Place the laptop in rack b | the laptop at rest in rack b for 1 s, no hand on it |
+   | anything else ("Check the laptop powers on") | nothing: **Confirm performed by crew** |
+
+   Either hand counts. A sentence of the first three kinds that names an unknown object or
+   region is refused, never silently made manual; `Move the laptop to rack b` is refused
+   because arrival is only verified by a place step. Each object goes pick, move, place,
+   each at most once.
+3. Save, then label about 50 frames per object and train its detector, entirely offline
+   (base weights `models/yolo11n.pt`):
+
+   ```sh
+   .venv/bin/python tools/label_objects.py recording.mp4 --names laptop "cable bag" --out dataset/my-project
+   .venv/bin/python tools/train_objects.py dataset/my-project --names laptop "cable bag" \
+       --out projects/my-project.detector.pt --project projects/my-project.json
+   .venv/bin/python main.py --project projects/my-project.json --video recording.mp4
+   ```
+
+   Training takes minutes on a laptop GPU. It holds out blocks of frames, picks the
+   confidence threshold on them, writes it into the project, and warns when an object has
+   fewer than 50 labelled frames. Measured on rendered boxes (`docs/object-carry.md`): about
+   50 frames per object gave carry results close to a detector trained on thousands; 5 to 20
+   were unstable. Label frames spread over the whole video, with the object partly hidden by
+   a hand in some of them.
+
+Limits: one camera cannot separate touching from passing in front; an object the detector
+loses is not tracked; a hand beside a placed object delays the place confirmation. Each
+object is carried once per run. Real footage has not been tested.
+
 ### Define a new model
 
 Select **Train a new activity model from labelled recordings** to save a project with its own
