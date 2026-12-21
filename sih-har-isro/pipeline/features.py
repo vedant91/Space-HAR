@@ -52,8 +52,9 @@ frames (t exactly i/30) every grid point lands on a frame, and resampling is
 byte-identical to keeping every sample_every-th frame.
 
 A checkpoint records the contract it was trained under (`feature_layout`,
-`sample_every`, `rack_normalized`); `contract_of()` reads it back, treating a
-checkpoint with no fields as the legacy contract (pose132, every frame).
+`sample_every`, `rack_normalized`, and the detector that produced its object
+slots); `contract_of()` reads it back, treating a checkpoint with no fields as
+the legacy contract (pose132, every frame).
 """
 
 from __future__ import annotations
@@ -285,11 +286,16 @@ def contract_of(meta: dict) -> dict:
     Missing fields mean it predates layouts: the legacy contract (132-dim
     pose, every frame). rack_normalized None = not recorded.
     detector_backend None = not recorded (every checkpoint before the
-    2026-09-27 fix for a real HSV-trained/YOLO-served mismatch)."""
+    2026-09-27 fix for a real HSV-trained/YOLO-served mismatch).
+    detector_weights_sha256 / detector_thresholds None = not recorded: the
+    backend name alone does not identify a detector, a re-trained YOLO keeps
+    it (pipeline/provenance.py compares these and fails closed)."""
     return {"feature_layout": meta.get("feature_layout", LEGACY_LAYOUT),
             "sample_every": int(meta.get("sample_every", 1)),
             "rack_normalized": meta.get("rack_normalized"),
-            "detector_backend": meta.get("detector_backend")}
+            "detector_backend": meta.get("detector_backend"),
+            "detector_weights_sha256": meta.get("detector_weights_sha256"),
+            "detector_thresholds": meta.get("detector_thresholds")}
 
 
 # ── selftest ─────────────────────────────────────────────────────────────────
@@ -391,7 +397,8 @@ def _selftest() -> None:
     # 9) Contracts: no fields = legacy.
     assert contract_of({"feature_dim": 132}) == {
         "feature_layout": LEGACY_LAYOUT, "sample_every": 1, "rack_normalized": None,
-        "detector_backend": None}
+        "detector_backend": None, "detector_weights_sha256": None,
+        "detector_thresholds": None}
     print("features selftest passed: legacy identity, constant sentinel, shared transform, "
           "no-pose absence, resampling == decimation on renders, interpolation rules, "
           "gap reset, purity, contracts")

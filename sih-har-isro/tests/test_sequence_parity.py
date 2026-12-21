@@ -5,7 +5,7 @@ the live pipeline (pipeline/har_pipeline.HARPipeline.process_frame()).
 Single-frame parity is not enough (Review Outcomes, "Parity test,
 corrected"): RackFrameNormalizer carries angle_ema/scale_ema and a latched
 polarity, UprightPoseEstimator latches its working angle, and MediaPipe
-tracks across frames (static_image_mode=False). This test runs ~24 real
+tracks across frames (static_image_mode=False). This test runs 24 rendered
 frames through both paths, with reset semantics pinned identically at the
 start of each (a fresh RackFrameNormalizer / a freshly-constructed
 UprightPoseEstimator / HARPipeline.reset_runtime()), and asserts the
@@ -14,18 +14,26 @@ per-sample resampled sequences are elementwise identical.
 Kept to a handful of frames per the environment note (a GPU render may be
 running): 24 frames, each run through MediaPipe exactly twice (once per
 path).
+
+The frames are tests/fixtures/parity_frames: 24 consecutive frames of a
+blender_core `orient_180` take (crew inverted), in which the pose stage finds
+the body and the shipped detector finds all three boxes. The preview frames
+this test used before (dataset/blender_twin/raw_frames) produce no pose at
+all, so both paths emitted all-zero poses and absent boxes and the comparison
+could not fail. The assertions below keep the fixture honest.
 """
+from pathlib import Path
+
 import numpy as np
 import pytest
 
-from tests.conftest import require_blender_twin_frames
-
-N_FRAMES = 24
+FRAMES = sorted((Path(__file__).parent / "fixtures" / "parity_frames").glob("*.jpg"))
 
 
 @pytest.fixture(scope="module")
 def frame_paths():
-    return require_blender_twin_frames(N_FRAMES)
+    assert len(FRAMES) == 24
+    return FRAMES
 
 
 class _RecordingSampleWindow:
@@ -58,12 +66,13 @@ def _training_path_samples(frame_paths, sample_every, fps, layout, rack_normaliz
     import cv2
 
     from config.experiment_config import FRAME_HEIGHT, FRAME_WIDTH
-    from pipeline.har_pipeline import OptimizedMPWrapper, perceive, to_frame_size
-    from pipeline.hsv_detector import HSVBoxDetector
+    from pipeline.har_pipeline import OptimizedMPWrapper, _make_box_detector, perceive, to_frame_size
     from tests.conftest import import_tool
     take_features = import_tool("build_sequences").take_features
 
-    detector = HSVBoxDetector(frame_width=FRAME_WIDTH, frame_height=FRAME_HEIGHT)
+    # The builder's own detector switch (_frame_inputs), which is also the
+    # live pipeline's: a detector hard-coded here compares a path nobody runs.
+    detector = _make_box_detector(FRAME_WIDTH, FRAME_HEIGHT)
     backend = OptimizedMPWrapper(frame_wh=(FRAME_WIDTH, FRAME_HEIGHT), upright=upright)
     try:
         poses, dets_all, prev = [], [], None
@@ -149,5 +158,12 @@ def test_full_take_sequence_parity(frame_paths, layout, rack_normalize):
     live = _live_path_samples(frame_paths, SAMPLE_EVERY, FPS, layout, rack_normalize, True)
 
     assert len(train) == len(live) > 0
+    # Equality of two empty measurements proves nothing: every sample must
+    # carry a detected pose, and the object layout a detected payload box.
+    assert all(sample[:132].any() for sample in train), "pose not detected: nothing compared"
+    if layout == "pose132+obj11":
+        # visibility of the red / yellow / main slots
+        assert all(sample[[134, 137, 140]].any() for sample in train), \
+            "no payload detected: object slots are not being compared"
     for i, (t, l) in enumerate(zip(train, live)):
         assert np.array_equal(t, l), f"sample {i} diverged between training and live paths"

@@ -57,6 +57,9 @@ from config.experiment_config import (  # noqa: E402
 from pipeline.features import (  # noqa: E402
     LAYOUT_DIMS, build_frame_features, contract_of, windows,
 )
+from pipeline.provenance import (  # noqa: E402
+    DETECTOR_KEYS, code_revision, contract_mismatch, detector_contract, sha256_file,
+)
 
 NUM_LANDMARKS = 33
 # Landmarks whose accuracy actually matters for this protocol: the arms drive
@@ -187,6 +190,16 @@ def evaluate_take(take_dir: Path, runner: Optional[LSTMRunner],
                 f"to {_actual} - scoring on the fallback would report a number that "
                 f"doesn't reflect the configured detector. Fix the detector, don't "
                 f"score on the fallback.")
+        # A checkpoint that records its detector is only scored through that
+        # detector: other weights under the same class name shift the object
+        # slots and the result would describe neither model nor detector.
+        if runner is not None:
+            conflicts, _ = contract_mismatch(runner.contract, detector_contract(detector),
+                                             DETECTOR_KEYS)
+            if conflicts:
+                raise SystemExit(f"{take_dir.name}: checkpoint was trained on a different "
+                                 f"detector than this run scores through "
+                                 f"({'; '.join(conflicts)}).")
     normalizer = RackFrameNormalizer() if rack_normalize else None
     layout = runner.contract["feature_layout"] if runner is not None else "pose132"
     dim = LAYOUT_DIMS[layout]
@@ -493,9 +506,19 @@ def main():
               f"oracle={step.get('oracle', {}).get('accuracy')} "
               f"mpjpe={row['pose_error']['key_landmarks']}", flush=True)
 
+    from pipeline.har_pipeline import _make_box_detector
+    served = detector_contract(_make_box_detector(FRAME_WIDTH, FRAME_HEIGHT))
+    unverified = contract_mismatch(runner.contract, served, DETECTOR_KEYS)[1] if runner else []
+    if unverified:
+        print(f"[!] {args.model} does not record {', '.join(unverified)}: nothing shows it was "
+              f"trained on the detector scored through here.")
     report = {
         "label": args.label,
         "model": args.model,
+        "model_sha256": sha256_file(args.model) if runner else None,
+        "code_revision": code_revision(),
+        "detector": served,
+        "contract_unverified": unverified,
         "model_reported_val_acc": runner.train_val_acc if runner else None,
         "rack_normalize": args.rack_normalize,
         "model_contract": runner.contract if runner else None,

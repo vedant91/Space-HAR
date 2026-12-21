@@ -49,6 +49,7 @@ from config.experiment_config import (
 )
 from config.project import Project, load_project
 from pipeline.features import LAYOUT_DIMS, contract_of  # noqa: E402
+from pipeline.provenance import sha256_file  # noqa: E402
 
 # The deployed model input: pose + object channels (config.MODEL_FEATURE_DIM,
 # 143). Other layouts still train (e.g. the pose-only baseline), but the live
@@ -205,6 +206,10 @@ def train_model(data_dir: str = "dataset/skeleton_sequences",
     # What produced the pose (pipeline/hmr_backend.check_pose_source refuses
     # to serve the checkpoint under a different HMR_BACKEND).
     pose_rec = {k: data_meta[k] for k in ("pose_source", "hmr_backend") if k in data_meta}
+    # Which tensors, from which source takes, this checkpoint was fitted to:
+    # hashed here from the files actually loaded, with the builder's manifest.
+    training_data = {"x_sha256": sha256_file(X_path), "y_sha256": sha256_file(y_path),
+                     "manifest": data_meta.get("provenance")}
     if LAYOUT_DIMS.get(contract["feature_layout"]) != X.shape[-1]:
         raise ValueError(f"{data_dir}: metadata says layout {contract['feature_layout']!r} "
                          f"({LAYOUT_DIMS.get(contract['feature_layout'])}-dim) but X is "
@@ -330,8 +335,9 @@ def train_model(data_dir: str = "dataset/skeleton_sequences",
                 "epoch": epoch,
                 "window": SEQUENCE_WINDOW,
                 **project_meta,
-                **contract,   # feature_layout, sample_every, rack_normalized
+                **contract,   # feature_layout, sample_every, rack_normalized, detector_*
                 **pose_rec,   # pose_source, hmr_backend
+                "training_data": training_data,
             }, output_path)
             logger.info("  ✓ New best model saved (val_acc=%.3f)", val_acc)
         else:

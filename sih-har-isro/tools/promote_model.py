@@ -14,12 +14,18 @@ the one step that does, and it checks what it ships:
   * runs the promoted file in onnxruntime on a dummy window of the
     checkpoint's own feature dim and requires it to match the PyTorch output,
     so the .onnx and the .pt are provably the same model
+  * refuses a checkpoint whose inputs depend on the box detector unless it
+    records the detector it was trained on AND that is the detector this
+    checkout serves (weights hash + thresholds). A release that cannot say
+    which detector built its features is how the 2026-09-30 retrain left the
+    cached sequences scoring 14% against the shipped model.
   * before the first promotion ever, keeps the published baseline
     (lstm_final_rack.pt, 0.201 held-out) as baseline_rack_0201.pt, never
     overwritten
 
     python tools/promote_model.py models/lstm_blender_core.pt
     python tools/promote_model.py <ckpt.pt> --models-dir <dir>   # dry target
+    python tools/promote_model.py <legacy.pt> --allow-unrecorded # re-promote an old pair
 """
 
 import argparse
@@ -34,7 +40,11 @@ import numpy as np
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
-from config.experiment_config import LSTM_ONNX_PATH, LSTM_PATH, SEQUENCE_WINDOW  # noqa: E402
+from config.experiment_config import (  # noqa: E402
+    FRAME_HEIGHT, FRAME_WIDTH, LSTM_ONNX_PATH, LSTM_PATH, SEQUENCE_WINDOW,
+)
+from pipeline.features import LEGACY_LAYOUT, contract_of  # noqa: E402
+from pipeline.provenance import DETECTOR_KEYS, contract_mismatch, detector_contract  # noqa: E402
 
 BASELINE_SRC = "lstm_final_rack.pt"
 BASELINE_KEEP = "baseline_rack_0201.pt"
@@ -59,7 +69,31 @@ def load_lstm(ckpt_path: Path):
     return model.eval(), ckpt
 
 
-def promote(ckpt_path: Path, models_dir: Path) -> None:
+def check_detector_provenance(ckpt_path: Path, ckpt: dict, allow_unrecorded: bool) -> None:
+    """Exit unless the checkpoint provably matches the detector being served."""
+    contract = contract_of(ckpt)
+    # ponytail: a pose-only checkpoint with no recorded rack frame is not
+    # gated (nothing says a detection reaches it); gate it too if legacy
+    # checkpoints are ever promoted for live use again.
+    if contract["feature_layout"] == LEGACY_LAYOUT and not contract["rack_normalized"]:
+        return
+    from pipeline.har_pipeline import _make_box_detector
+    live = detector_contract(_make_box_detector(FRAME_WIDTH, FRAME_HEIGHT))
+    conflicts, unrecorded = contract_mismatch(ckpt, live, DETECTOR_KEYS)
+    if conflicts:
+        sys.exit(f"refusing {ckpt_path}: trained on a different detector than this checkout "
+                 f"serves ({'; '.join(conflicts)}). Rebuild sequences and retrain.")
+    if unrecorded and not allow_unrecorded:
+        sys.exit(f"refusing {ckpt_path}: {', '.join(unrecorded)} unrecorded, so nothing shows "
+                 f"it was trained on the served detector. Rebuild sequences with "
+                 f"tools/build_sequences.py and retrain, or pass --allow-unrecorded to "
+                 f"re-promote a legacy checkpoint knowingly.")
+    if unrecorded:
+        print(f"[!] legacy promotion: {', '.join(unrecorded)} unrecorded - unverified against "
+              f"the served detector")
+
+
+def promote(ckpt_path: Path, models_dir: Path, allow_unrecorded: bool = False) -> None:
     import onnx
     import onnxruntime as ort
     import torch
@@ -67,6 +101,7 @@ def promote(ckpt_path: Path, models_dir: Path) -> None:
 
     ckpt_path = ckpt_path.resolve()
     model, ckpt = load_lstm(ckpt_path)
+    check_detector_provenance(ckpt_path, ckpt, allow_unrecorded)
     dst_pt = models_dir / Path(LSTM_PATH).name
     dst_onnx = models_dir / Path(LSTM_ONNX_PATH).name
     models_dir.mkdir(parents=True, exist_ok=True)
@@ -116,10 +151,13 @@ def main():
     ap.add_argument("checkpoint", type=Path)
     ap.add_argument("--models-dir", type=Path, default=REPO / Path(LSTM_PATH).parent,
                     help="Where the live pipeline's model files live (default: config)")
+    ap.add_argument("--allow-unrecorded", action="store_true",
+                    help="Legacy override: promote a checkpoint that does not record its "
+                         "detector. Never overrides a recorded mismatch.")
     args = ap.parse_args()
     if not args.checkpoint.exists():
         sys.exit(f"no checkpoint at {args.checkpoint}")
-    promote(args.checkpoint, args.models_dir.resolve())
+    promote(args.checkpoint, args.models_dir.resolve(), args.allow_unrecorded)
 
 
 if __name__ == "__main__":

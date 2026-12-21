@@ -10,16 +10,16 @@ from torch.nn import functional as F
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.promote_model import load_lstm
-from pipeline.features import contract_of
+from pipeline.provenance import require_same_contract
 
 
-def read_split(path, checkpoint):
+def read_split(path, checkpoint, allow_unrecorded=False):
     meta = json.loads((path / "metadata.json").read_text())
     if meta.get("project_id") != checkpoint.get("project_id"):
         raise ValueError(f"{path}: sequence set and checkpoint have different project IDs")
-    for key, expected in contract_of(checkpoint).items():
-        if meta.get(key) is not None and meta[key] != expected:
-            raise ValueError(f"{path}: {key} differs from checkpoint")
+    # Fail closed: a field the archive never recorded is not a match. Replay
+    # on tensors from another detector generation fits the head to noise.
+    require_same_contract(str(path), meta, "the checkpoint", checkpoint, allow_unrecorded)
     x = np.load(path / "X_sequences.npy")
     labels = np.load(path / "y_labels.npy")
     groups = np.load(path / "groups.npy")
@@ -49,12 +49,13 @@ def reviewed(paths, checkpoint):
     return torch.cat(windows), torch.cat(labels), sources
 
 
-def learn(checkpoint, training, audit, output, corrections=(), review_audit=()):
+def learn(checkpoint, training, audit, output, corrections=(), review_audit=(),
+          allow_unrecorded=False):
     if output.exists():
         raise ValueError(f"Choose a fresh candidate path: {output}")
     model, ckpt = load_lstm(checkpoint)
-    x, y, training_groups = read_split(training, ckpt)
-    test, truth, audit_groups = read_split(audit, ckpt)
+    x, y, training_groups = read_split(training, ckpt, allow_unrecorded)
+    test, truth, audit_groups = read_split(audit, ckpt, allow_unrecorded)
     if training_groups & audit_groups:
         raise ValueError("Training and audit share source takes")
     head = model.classifier[-1]
@@ -113,6 +114,10 @@ if __name__ == "__main__":
         parser.add_argument(name, type=Path)
     parser.add_argument("--corrections", nargs="+", type=Path, default=[])
     parser.add_argument("--review-audit", nargs="+", type=Path, default=[])
+    parser.add_argument("--allow-unrecorded", action="store_true",
+                        help="Legacy override: accept sequence sets or a checkpoint that do "
+                             "not record the detector that built them. Never overrides a "
+                             "recorded mismatch.")
     args = parser.parse_args()
     torch.set_num_threads(4)
     print(json.dumps(learn(**vars(args)), indent=2))
