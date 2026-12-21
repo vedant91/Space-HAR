@@ -46,10 +46,38 @@ Files, kept out of git under `runs/weights/` (Ultralytics assets v8.4.0):
   red and yellow boxes in one, missed a held red box in another, missed the
   large white cooler entirely and labelled mission patches "astronaut".
 
-So naming an object is not enough for reliable confirmations yet. What these
-numbers support: steps need no training, but each *object* needs a handful of
-labelled example images (the shipped detector reached 97% from rendered
-examples). Measuring how few examples are enough is the next experiment.
+So naming an object is not enough for reliable confirmations yet.
+
+### Few labelled examples (`train/experiments/fewshot_objects.py`)
+
+YOLOE-26s adapted with N labelled frames per box, taken only from the core
+takes; scored on every 15th frame of the 8 audit takes (353 frames with the
+red box visible, 529 with the yellow). Recall at IoU >= 0.5; false boxes are
+detections matching no true box. One random draw (seed 0) per size.
+
+| Detector | Training frames | Red recall | Yellow recall | False boxes (red / yellow) |
+|---|---:|---:|---:|---:|
+| shipped payload YOLO (thousands of rendered frames) | — | 0.938 | 0.987 | 48 / 8 |
+| YOLOE, names only | 0 | 0.187 | 0.176 | 1 / 26 |
+| YOLOE linear probe, 5 per box | 7 | 0.204 | 0.189 | 2 / 10 |
+| YOLOE linear probe, 10 per box | 15 | 0.275 | 0.221 | 8 / 22 |
+| YOLOE linear probe, 20 per box | 31 | 0.317 | 0.236 | 29 / 93 |
+| YOLOE linear probe, 50 per box | 67 | 0.320 | 0.248 | 45 / 168 |
+| YOLOE full fine-tune, 5 per box | 7 | 0.122 | 0.144 | 0 / 4 |
+
+- Linear probing (only the class-scoring layers train) plateaus near 32% / 25%
+  and adds false boxes as examples grow. It re-scores the boxes YOLOE already
+  proposes; it cannot add the small boxes YOLOE never proposes.
+- Full fine-tuning did not fit on this Mac: the 10-example run reached epoch
+  18 of 60 after 90 minutes with a validation mAP of about 0.001, and was
+  stopped. 20 and 50 were not attempted.
+- So on these renders, 50 labelled frames through YOLOE are not a substitute
+  for the trained detector. The trained detector's 94% came from far more
+  examples, at a tenth of YOLOE's size.
+
+Not tried: fine-tuning a small plain detector (3 M parameters, like the
+shipped one) from general pretrained weights on N examples, on a CUDA machine;
+a larger input size for the probe; more than one random draw per size.
 
 ## Measured
 
