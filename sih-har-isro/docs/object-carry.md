@@ -16,9 +16,40 @@ detection never advances an event.
 
 Status: a measured prototype, not yet wired into project setup or the live
 dashboard. The detector it was measured with is the shipped payload YOLO
-(red, yellow, main box). Open-vocabulary detection (`YOLOE`) needs either a
-254 MB text encoder at setup time or a drawn example box per object; neither
-is integrated yet.
+(red, yellow, main box). Open-vocabulary detection is measured below and is
+not good enough yet to replace it.
+
+## Open-vocabulary detection (YOLOE-26s)
+
+Files, kept out of git under `runs/weights/` (Ultralytics assets v8.4.0):
+`yoloe-26s-seg.pt` (31 MB, sha256 `48f24206…`) and its text encoder
+`mobileclip2_b.ts` (254 MB, sha256 `35d7f213…`).
+
+- **Offline, and the encoder stays on the ground.** Object names are encoded
+  once when a procedure is written (1.2 s for three names on this Mac), then
+  `set_classes` + `save` give a 31 MB model that reloads and runs with no
+  encoder present. The station needs only that file.
+- **Footprint.** About 125–150 MB of GPU memory and 18 ms a frame at 640 px
+  on an Apple M1 Pro GPU (Metal); the shipped payload YOLO uses about 10 MB.
+  An NVIDIA card adds its own CUDA context, not measured here.
+- **Accuracy on the renders is far below the trained detector.** Red box,
+  recall at IoU ≥ 0.5 on the core takes:
+
+  | Detector | Red box recall |
+  |---|---:|
+  | shipped payload YOLO (trained on these renders), conf 0.25 | 186 / 192 (97%) |
+  | YOLOE, text "red box", 640 px, conf 0.25 | 8 / 192 (4%) |
+  | YOLOE, best of 4 wordings × 2 sizes × 2 thresholds | 23 / 64 (36%) |
+  | YOLOE, one example box drawn on another take, best setting | 17 / 46 (37%) |
+
+  On four frames of the AI-generated clips (by eye, no labels) it found the
+  red and yellow boxes in one, missed a held red box in another, missed the
+  large white cooler entirely and labelled mission patches "astronaut".
+
+So naming an object is not enough for reliable confirmations yet. What these
+numbers support: steps need no training, but each *object* needs a handful of
+labelled example images (the shipped detector reached 97% from rendered
+examples). Measuring how few examples are enough is the next experiment.
 
 ## Measured
 
