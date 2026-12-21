@@ -1,5 +1,7 @@
 # Offline red and white box transfers
 
+[Watch the annotated replay with all six steps confirmed](../examples/tagged-transfer-verified.mp4). Use the original recording below to run recognition again.
+
 From the sih-har-isro folder with the project environment installed and Git LFS files present, try the camera pipeline on a synthetic recording.
 
 ```sh
