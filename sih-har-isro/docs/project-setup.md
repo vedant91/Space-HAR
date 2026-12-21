@@ -14,6 +14,17 @@ Use the included transfer example with a camera or replace `--camera 0` with `--
 .venv/bin/python main.py --project projects/payload-transfer.json --camera 0 --voice --detector-weights models/yolo_boxes_basmv.pt --viz-3d refined
 ```
 
+### Analyse any video
+
+```sh
+.venv/bin/python main.py --pick-video              # file dialog, then the monitor with the 3D skeleton
+.venv/bin/python main.py --pick-video --project projects/my-project.json
+```
+
+The monitor estimates a body skeleton from one camera and shows it in four views next to the
+video (`--viz-3d refined` is the default for `--pick-video`); it is an estimate, not a measured
+3D model. Verified on an AI-generated clip with no labels.
+
 ### Reuse the trained BAS actions
 
 The editor matches whole phrases locally. It recognizes “Approach main box”, “Open main box”,
@@ -55,7 +66,9 @@ only the objects do.
    | Place the laptop in rack b | the laptop at rest in rack b for 1 s, no hand on it |
    | anything else ("Check the laptop powers on") | nothing: **Confirm performed by crew** |
 
-   Either hand counts. A sentence of the first three kinds that names an unknown object or
+   Either hand counts. A sentence that only *sounds* like an action ("Take a photo of the
+   laptop", "Set the timer to 10 minutes") is refused with a hint; start the line with
+   `Crew:` to make it a crew-confirmed step. A sentence of the first three kinds that names an unknown object or
    region is refused, never silently made manual; `Move the laptop to rack b` is refused
    because arrival is only verified by a place step. Each object goes pick, move, place,
    each at most once.
@@ -75,6 +88,10 @@ only the objects do.
    50 frames per object gave carry results close to a detector trained on thousands; 5 to 20
    were unstable. Label frames spread over the whole video, with the object partly hidden by
    a hand in some of them.
+
+One-shot events: a pick, move or place seen while an earlier step (a crew-confirmed check,
+say) is still expected is held, the crew is asked to correct the order, and the event is
+offered again as soon as its step becomes the expected one.
 
 Limits: one camera cannot separate touching from passing in front; an object the detector
 loses is not tracked; a hand beside a placed object delays the place confirmation. Each

@@ -96,9 +96,10 @@ def test_training_writes_weights_manifest_and_threshold(tmp_path):
     if not base.is_file() or base.stat().st_size < 1_000_000:
         pytest.skip("models/yolo11n.pt is missing or a Git LFS pointer")
     make_dataset(tmp_path / "data", n=20)
+    from config.procedure import make_carry_procedure
     project = tmp_path / "p.json"
-    project.write_text(json.dumps({"id": "p", "name": "P"}))
-    out = tmp_path / "out" / "p.detector.pt"
+    project.write_text(json.dumps(make_carry_procedure("P", "Pick up the cube", NAMES, {"r": [0, 0, 1, 1]})))
+    out = tmp_path / "p.detector.pt"
     manifest = train_objects.train(tmp_path / "data", NAMES, out, project, epochs=1, imgsz=128, device="cpu")
     assert out.stat().st_size > 1_000_000
     assert manifest["frames"] == {"train": 15, "held_out": 5} and set(manifest["frames_per_object"]) == set(NAMES)
@@ -108,3 +109,14 @@ def test_training_writes_weights_manifest_and_threshold(tmp_path):
     assert json.loads(project.read_text())["threshold"] == manifest["threshold"] and project.read_text().endswith("}\n")
     with pytest.raises(FileNotFoundError, match="Base detector missing"):
         train_objects.train(tmp_path / "data", NAMES, out, base=tmp_path / "none.pt")
+
+
+def test_threshold_only_lands_on_the_projects_own_detector(tmp_path):
+    from config.procedure import make_carry_procedure
+    make_dataset(tmp_path / "data")
+    project = tmp_path / "p.json"
+    project.write_text(json.dumps(make_carry_procedure("P", "Pick up the cube", ["cube", "slab"], {"r": [0, 0, 1, 1]})))
+    with pytest.raises(ValueError, match="must be the project's detector"):
+        train_objects.train(tmp_path / "data", NAMES, tmp_path / "other.pt", project, epochs=1)
+    with pytest.raises(ValueError, match="project's objects"):
+        train_objects.train(tmp_path / "data", ["cube"], tmp_path / "p.detector.pt", project, epochs=1)
