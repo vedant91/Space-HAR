@@ -19,6 +19,7 @@ Usage:
     python train/train_cnn.py
 """
 
+import inspect
 import sys
 import os
 import json
@@ -42,8 +43,6 @@ try:
 except ImportError:  # torch < 2.3
     from torch.cuda.amp import GradScaler, autocast
     _AMP_DEVICE_ARG = False
-
-_NUM_WORKERS = 0 if platform.system() == "Windows" else 4
 
 # Force UTF-8 on stdout/stderr. A stock Windows console is cp1252, and both
 # this file's progress banners and torch's own ONNX exporter emit non-ASCII
@@ -373,6 +372,11 @@ class FrameStackDataset(Dataset):
 # Training Loop
 # ═══════════════════════════════════════════════════════════════
 
+def _loader_workers(system: str) -> int:
+    # Spawn re-imports the caller, which can restart unguarded training scripts.
+    return 0 if system in ("Darwin", "Windows") else 4
+
+
 def train_cnn(data_dir: str = "dataset/annotated",
               output_path: Optional[str] = None,
               epochs: Optional[int] = None,
@@ -382,6 +386,7 @@ def train_cnn(data_dir: str = "dataset/annotated",
     epochs = CNN_EPOCHS if epochs is None else epochs
     batch_size = CNN_BATCH_SIZE if batch_size is None else batch_size
 
+    _onnx_destination(output_path)  # Reject collisions before saving a checkpoint.
     Path(output_path).parent.mkdir(parents=True, exist_ok=True)
 
     # ── Dataset ───────────────────────────────────────────────
@@ -425,14 +430,15 @@ def train_cnn(data_dir: str = "dataset/annotated",
             "reflect these classes. Increase frames_per_step or lower CNN_NUM_FRAMES_IN.",
             TRAIN_VAL_SPLIT, CNN_NUM_FRAMES_IN, sorted(missing_in_val))
 
+    workers = _loader_workers(platform.system())
     train_loader = DataLoader(
         train_ds, batch_size=batch_size, shuffle=True,
-        num_workers=_NUM_WORKERS, pin_memory=True,
-        persistent_workers=_NUM_WORKERS > 0,
+        num_workers=workers, pin_memory=True,
+        persistent_workers=workers > 0,
     )
     val_loader = DataLoader(
         val_ds, batch_size=batch_size, shuffle=False,
-        num_workers=_NUM_WORKERS, pin_memory=True,
+        num_workers=workers, pin_memory=True,
     )
 
     # ── Model ─────────────────────────────────────────────────
@@ -542,9 +548,23 @@ def train_cnn(data_dir: str = "dataset/annotated",
     return best_val_acc
 
 
+def _onnx_destination(model_pt_path: str) -> Path:
+    from config.experiment_config import CNN_ONNX_PATH
+
+    checkpoint = Path(model_pt_path)
+    deployed = Path(CNN_ONNX_PATH)
+    if checkpoint.resolve() == Path(CNN_MODEL_PATH).resolve():
+        return deployed
+    candidate = checkpoint.with_suffix(".onnx")
+    if (checkpoint.suffix.lower() == ".onnx" or checkpoint.resolve() == deployed.resolve()
+            or candidate.resolve() in (deployed.resolve(), checkpoint.resolve())):
+        raise ValueError("Choose a separate CNN checkpoint and ONNX output name")
+    return candidate
+
+
 def _export_onnx(model_pt_path: str):
     """Export trained model to ONNX for CPU-optimized inference."""
-    from config.experiment_config import CNN_ONNX_PATH
+    onnx_path = _onnx_destination(model_pt_path)
     try:
         ckpt  = torch.load(model_pt_path, map_location="cpu", weights_only=False)
         model = HARActivityCNN(
@@ -555,15 +575,19 @@ def _export_onnx(model_pt_path: str):
         model.eval()
 
         dummy = torch.randn(1, ckpt["in_channels"], ckpt["img_size"], ckpt["img_size"])
+        # Match the LSTM's opset 17 / dynamic_axes contract on both old
+        # PyTorch and releases that default to the onnxscript exporter.
+        exporter = {"dynamo": False} if "dynamo" in inspect.signature(torch.onnx.export).parameters else {}
         torch.onnx.export(
-            model, dummy, CNN_ONNX_PATH,
+            model, dummy, str(onnx_path),
+            **exporter,
             export_params=True,
             opset_version=17,
             input_names=["frames"],
             output_names=["logits"],
             dynamic_axes={"frames": {0: "batch"}, "logits": {0: "batch"}},
         )
-        logger.info("ONNX saved: %s", CNN_ONNX_PATH)
+        logger.info("ONNX saved: %s", onnx_path)
     except Exception as e:
         logger.error("ONNX export failed: %s", e)
 
@@ -573,6 +597,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Train Custom CNN from Scratch")
     parser.add_argument("--data", default="dataset/annotated",
                         help="Data directory with step_XX folders")
-    parser.add_argument("--output", default=None, help="Output model path")
+    parser.add_argument("--output", default=None, help="Checkpoint path (.pt). Custom runs export ONNX alongside it.")
     args = parser.parse_args()
     train_cnn(args.data, args.output)
