@@ -4,6 +4,65 @@ The custom view combines measured MediaPipe landmarks with two depth estimates. 
 
 The Blender rig supplies supervision for roll, pitch, yaw, rack interaction and out-of-plane motion. The old RGB scheduler could hold a pose for one second during a reach at constant torso roll. Each new custom view uses the current skeleton and RGB crop. A weak image joint can borrow a nearby RGB estimate, and capture timestamps control depth smoothing. The step classifier receives its trained feature layout.
 
+## One split for every model
+
+Several networks feed one decision, so a take or clip that one of them trained on
+cannot score the others. Agreed on 23 December 2026 for the box detector, the
+skeleton, the step classifier and the carry check:
+
+| Use | Twin renders (corrected suit) | Real and generated clips |
+|---|---|---|
+| Training | `runs/crew_train`, all takes but the six below | the other NASA ISS and generated clips |
+| Choosing settings | `runs/crew_train` takes 1, 8, 13, 20, 28, 33 | |
+| Scoring, once | `runs/crew_test` | `Crew-9_Science_Highlight.mp4`, `jsc2024m000183_….mp4`, `kling`, `minimax` |
+
+One exception: the body network of `feat/skeleton-hmr` (`models/body_pose.pt`) trained
+on all takes finished by 22 December, these six included. Scores of it on `crew_train`
+flatter it.
+
+## Which skeleton the decisions should read, 23 December 2026
+
+**Synthetic renders only (corrected suit), development takes.** The live pose stage
+(`pipeline/upright_pose.py`) ran on every frame of the 28 finished `runs/crew_train`
+takes, once with MediaPipe as shipped, once with a stock `yolo26s-pose` network in its
+place. Neither has trained on these renders. `yolo26s-pose` has no finger points; they
+continue the forearm past the wrist.
+
+| Shoulders, elbows and wrists within 1/4 torso length | MediaPipe | yolo26s-pose |
+|---|---:|---:|
+| Station clothes, body rolled up to 50 degrees (7 takes) | 70% | 90% |
+| Station clothes, 60 to 95 degrees (4) | 16% | 27% |
+| Station clothes, more than 95 degrees (4) | 50% | 77% |
+| Spacesuit, up to 50 degrees (8) | 40% | 70% |
+| Spacesuit, 60 to 95 degrees (3) | 5% | 14% |
+| Spacesuit, more than 95 degrees (2) | 18% | 21% |
+
+What it means for the step classifier: the shipped design and input contract, trained
+on 22 takes, scored on the other six, exact visible boxes for all, 14 epochs, last
+weights. Mean over takes; range over three random starts (two for the control).
+
+| Input | Station clothes (3 takes) | Spacesuit (3 takes) |
+|---|---:|---:|
+| Boxes, no skeleton | 71% (70-72) | 69% (68-69) |
+| MediaPipe | 72% (70-76) | 71% (67-75) |
+| yolo26s-pose | 83% (75-88) | 76% (72-81) |
+| True skeleton | 96% (95-96) | 76% (74-78) |
+
+MediaPipe's skeleton adds nothing measurable to the boxes. A right one would, so the
+classifier is not retrained on MediaPipe again: it waits for the shared skeleton. In the
+spacesuit the skeleton is not the only limit: take 20, lying on its side, stays at 31%
+even with the true one. Training has few takes in such attitudes.
+
+On 143 frames of real NASA ISS video with hand boxes drawn by an AI model (Claude) before
+any network was run, MediaPipe finds 72 of 154 hands and reports a hand on 43 of 56
+frames that show none; yolo26s-pose finds 111 of 154 and reports 9 of 56. MediaPipe had
+its picture turning here, yolo26s-pose one look at the frame as it is.
+
+`BodyView`, the tracker behind the 3D body on `feat/skeleton-hmr`, is made for drawing:
+it shows somebody only when two networks agree. On take 20 (suit lying on its side) that
+is never, on take 28 (suit leaning towards the camera) in a third of the frames. The
+decisions therefore need a per-frame source, not that tracker.
+
 ## Running the models
 
 From `sih-har-isro`, with model weights materialized by Git LFS, run the fused view with the twin-trained detector.
@@ -16,6 +75,10 @@ python tools/render_har_video.py --video clip.mp4 --out monitor.mp4 --viz-3d hmr
 Use `--viz-3d lift` for the skeleton-only depth model or `--viz-3d blazepose` for the default MediaPipe world view. The original payload detector remains the default for existing callers. The new YOLO checkpoint was fine-tuned for 24 epochs using the visible payloads in the rendered views.
 
 ## Results
+
+> **Correction, 23 December 2026.** Everything below was measured on renders in which the
+> suit did not follow its skeleton ([object-carry.md](object-carry.md), first note), and
+> the twin-trained models almost certainly learned from them. Do not quote it.
 
 Training used 42 animations with 2,724 labelled poses and 357 corresponding RGB observations. Nine separate validation animations supplied 76 RGB observations for checkpoint selection. Epoch 3 of 100 gave the best skeleton-only validation depth. Validation selected an equal blend of skeleton and RGB depth. A 12-take audit used new animation seeds, mixed attitudes, three lighting conditions and four camera mounts. Both depth estimators produced usable inputs on 99 of its 100 RGB frames.
 
