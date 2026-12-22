@@ -17,13 +17,13 @@ Use the included transfer example with a camera or replace `--camera 0` with `--
 ### Analyse any video
 
 ```sh
-.venv/bin/python main.py --pick-video              # file dialog, then the monitor with the 3D skeleton
+.venv/bin/python main.py --pick-video              # file dialog, then the monitor with the 3D body
 .venv/bin/python main.py --pick-video --project projects/my-project.json
 ```
 
-The monitor estimates a body skeleton from one camera and shows it in four views next to the
-video (`--viz-3d refined` is the default for `--pick-video`); it is an estimate, not a measured
-3D model. Verified on an AI-generated clip with no labels.
+The monitor turns each person's skeleton into a posed 3D body, over the video and in a 3D room
+beside it ([how it works and how well](body-3d.md)). It is an estimate from one camera, not a
+measured 3D model. `--viz-3d refined` still shows the older skeleton in four views.
 
 ### Reuse the trained BAS actions
 

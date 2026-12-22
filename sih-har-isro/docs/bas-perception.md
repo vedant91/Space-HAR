@@ -13,7 +13,7 @@ python main.py --mode pipeline --camera 0 --viz-3d hmr --detector-weights models
 python tools/render_har_video.py --video clip.mp4 --out monitor.mp4 --viz-3d hmr --detector-weights models/yolo_boxes_twin.pt
 ```
 
-Use `--viz-3d lift` for the skeleton-only depth model or `--viz-3d blazepose` for the default MediaPipe world view. The original payload detector remains the default for existing callers. The new YOLO checkpoint was fine-tuned for 24 epochs using the visible payloads in the rendered views.
+Use `--viz-3d lift` for the skeleton-only depth model or `--viz-3d blazepose` for the MediaPipe world view. Without the option the monitor shows the [3D body](body-3d.md). The original payload detector remains the default for existing callers. The new YOLO checkpoint was fine-tuned for 24 epochs using the visible payloads in the rendered views.
 
 ## Results
 

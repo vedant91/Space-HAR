@@ -273,7 +273,7 @@ Modes:
     parser.add_argument("--start-step", type=int, help="First expected step ID for a partial video recording")
     parser.add_argument("--video",    type=str,  default=None)
     parser.add_argument("--pick-video", action="store_true",
-                        help="Choose the video in a file dialog; the monitor shows the 3D skeleton (refined) unless --viz-3d says otherwise")
+                        help="Choose the video in a file dialog")
     parser.add_argument("--setup-project", action="store_true", help="Create an offline checklist in the project editor")
     parser.add_argument("--project", type=Path, help="JSON procedure, activity checkpoint and voice settings")
     parser.add_argument("--headless", action="store_true")
@@ -291,15 +291,15 @@ Modes:
                             "default — retrain the CNN with the current (leakage-fixed) "
                             "train/train_cnn.py before relying on this in production.")
     parser.add_argument("--show-3d-panel", action="store_true",
-                        help="Draw a corner panel showing the camera frame's body converted "
+                        help="Only with --viz-3d blazepose: draw a corner panel showing the camera frame's body converted "
                             "to a live, slowly-rotating 3D pose (train/hmr3d_model.py). "
                             "Display-only - never touches the LSTM's actual features, and "
                             "costs one extra model call per HMR re-run regardless of "
                             "config.HMR_BACKEND. Off by default.")
     parser.add_argument("--detector-weights", help="YOLO payload checkpoint for this run")
-    parser.add_argument("--viz-3d", choices=["blazepose", "hmr", "lift", "refined"], default=None,
-                        help="Source of the monitor's 3D view: BlazePose world landmarks "
-                            "(default), BAS skeleton depth (lift), skeleton and RGB depth (hmr), or calibrated BAS pose (refined). "
+    parser.add_argument("--viz-3d", choices=["body", "blazepose", "hmr", "lift", "refined"], default="body",
+                        help="Source of the monitor's 3D view: a posed 3D body on every person (body, default), BlazePose world "
+                            "landmarks, BAS skeleton depth (lift), skeleton and RGB depth (hmr), or calibrated BAS pose (refined). "
                             "Display-only either way.")
     parser.add_argument("--mock",     action="store_true",
                         help="Use mock data (no Gemini API needed)")
@@ -314,7 +314,6 @@ Modes:
         if chosen is None:
             sys.exit(0)
         args.video = str(chosen)
-    args.viz_3d = args.viz_3d or ("refined" if args.pick_video else "blazepose")
     if args.setup_project:
         if args.project or args.headless or args.mode != "pipeline":
             parser.error("--setup-project opens the interactive project editor")
