@@ -14,7 +14,7 @@ follows one named object and the crew member's forearms, and confirms:
 
 | Event | Evidence in the camera |
 |---|---|
-| pick | a forearm or hand point within 0.5 object sizes of the object's box, and the object leaves the place it rested |
+| pick | a forearm or hand point within 0.5 object sizes of the object's box, and the object leaves the place it rested. Taken out of something closed: it was not seen anywhere for 1 s, then appeared inside its source region and moved half its size away from there, with a hand on it |
 | move | the held object has travelled one object size from where it was picked |
 | place | the object rests inside the target region, untouched, for 1 s |
 
@@ -22,6 +22,13 @@ Which hand does it, which object it is and which regions are involved are
 parameters. Nothing is learned: the verifier has no weights. A new procedure
 needs object names and regions, not new training video. A lost or ambiguous
 detection never advances an event.
+
+An object inside a closed container cannot be seen resting, so until 22 December
+2026 a pick from one was confirmed only because the shipped detector reports
+boxes inside the closed container (79% of the frames in which one is completely
+hidden). The second pick rule needs no such luck. It is not met by a lid opening
+over the object, by an object put back, by one that drifts out with no hand on
+it, or by a gap in the video (`tests/test_carry_project.py`).
 
 Status: wired into project setup as the `carry` library (docs/project-setup.md,
 "Name your own objects"); measured below on renders only, not on a real camera. The detector it was measured with is the shipped payload YOLO

@@ -554,6 +554,9 @@ def main():
     ap.add_argument("--no-upright", action="store_true",
                     help="Disable image canonicalisation before pose "
                          "(see config.UPRIGHT_POSE for why it is default on)")
+    ap.add_argument("--detector", type=Path,
+                    help="Box detector weights to build with (default: the shipped ones). "
+                         "The model trained on the result must be served with the same file")
     ap.add_argument("--no-cache", action="store_true",
                     help="Re-run pose even when a matching per-take cache exists")
     ap.add_argument("--holdout-tags", default="",
@@ -564,6 +567,9 @@ def main():
                          "unseen-camera test, neither is step training)")
     args = ap.parse_args()
 
+    if args.detector:
+        from pipeline import yolo_detector
+        yolo_detector.DEFAULT_WEIGHTS = args.detector
     holdout = [t for t in args.holdout_tags.split(",") if t]
     exclude = [t for t in args.exclude_tags.split(",") if t]
     build(args.dataset, args.out, args.pose_source, args.stride,

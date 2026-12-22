@@ -215,6 +215,27 @@ def test_travel_without_a_hand_is_never_a_move_or_a_place(after):
     assert tray_run(REST, carry_to(path[:2], "on", 1.5), drift, carry_to([0.75] * 5, "on", 4.5)) == ["pick"]
 
 
+CASE = (0.25, 0.55)                                   # the middle of a closed case
+OUT, BACK = [np.linspace(a, b, 25) for a, b in ((0.30, 0.75), (0.38, 0.25))]
+
+
+@pytest.mark.parametrize("closed, then, expected", [
+    ((0.0, 20), carry_to(OUT, "on", 2.0), ["pick", "move"]),                  # taken out of the case in a hand
+    ((0.0, 20), carry_to(OUT, AWAY, 2.0), []),                                # floats out by itself
+    ((0.0, 20), carry_to(OUT, None, 2.0), []),                                # no hand observed: unknown is not a hand
+    ((0.0, 20), carry_to(BACK, "on", 2.0), []),                               # came from behind the arm, being put back
+    ((0.0, 20), [(2.0 + i * 0.1, [("box", 0.25, 0.55 - 0.001 * i, 0.02 + 0.002 * i)], CASE) for i in range(20)], []),   # lid opened over it
+    ((0.0, 5), carry_to(OUT, "on", 0.5), []),                                 # watching began half a second before
+    ((0.0, 5), carry_to(OUT, "on", 6.0), []),                                 # the video stopped in between
+], ids=["taken_out", "drifts_out", "hand_unknown", "put_back", "uncovered", "just_started", "video_gap"])
+def test_a_pick_from_a_closed_case_needs_the_object_to_leave_it_in_a_hand(closed, then, expected):
+    from pipeline.carry import CarryVerifier, Region
+    start, n = closed
+    unseen = [(start + i * 0.1, [], CASE) for i in range(n)]
+    verifier = CarryVerifier("box", Region("tray", (0.6, 0.4, 0.9, 0.7)), Region("case", (0.1, 0.4, 0.4, 0.7)))
+    assert run_carry(verifier, unseen + then) == expected
+
+
 def test_a_place_needs_an_observed_release():
     carried = carry_to(np.linspace(0.25, 0.75, 30), "on", 1.5)
     assert tray_run(REST, carried, carry_to([0.75] * 30, None, 4.5)) == ["pick", "move"]              # hand lost: unknown

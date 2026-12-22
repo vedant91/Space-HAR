@@ -8,7 +8,9 @@ named object instead, from measurements any procedure shares:
     contact  a forearm or hand point inside the object's box, expanded by
              CONTACT_MARGIN object sizes
     pick     the object, at rest before, has left that place and a hand is on
-             it in the frame that shows it
+             it in the frame that shows it. Or, taken out of something closed:
+             it was not seen anywhere for HIDDEN_S, then appeared inside its
+             source region and moved away from there with a hand on it
     move     the object travelled MOVE_SIZES object sizes while associated with
              a hand, and a hand is on it in the frame that completes it
     place    the hand last touched it inside the target region, was then SEEN
@@ -54,6 +56,7 @@ LEAVE_SIZES = 0.5       # displacement from where it was put down that counts as
 MOVE_SIZES = 1.0        # displacement from the pick point that counts as moved
 REST_SIZES = 0.15       # spread of positions over REST_S that counts as still
 REST_S = 1.0
+HIDDEN_S = 1.0          # watched this long without one sighting: the object was out of view, not missed
 LOST_S = 0.5            # longer without a detection: identity is not carried over
 
 GAP_S = 0.12            # a detection gap longer than this must reappear overlapping its last box
@@ -127,6 +130,9 @@ class CarryVerifier:
         self._pos = self._size = self._seen = self._box = None
         self._down_box = None         # where it came to rest in the target, until it is seen to leave
         self._rest_box = None         # where it last rested, not held
+        self._out_box = None          # where it came into view in the source region, after being hidden
+        self._sighted = None          # last frame with any object of this label, wherever it was
+        self._watched = None          # last frame, whatever it showed
         self._carry_box = None        # where the current unbroken association with a hand began
         self._window: Deque[Tuple[float, np.ndarray]] = deque()
         self._forget_hand()
@@ -149,7 +155,7 @@ class CarryVerifier:
         """Forget `phase` and everything after it: only a fresh performance,
         observed from here on, can confirm it again."""
         self.events = self.events[:self.PHASES.index(phase)]
-        self._rest_box = self._carry_box = None
+        self._rest_box = self._carry_box = self._out_box = None
         self._window.clear()
         self._down_box = None
         if phase == "place":
@@ -180,12 +186,29 @@ class CarryVerifier:
             return None   # missing for a few frames, then a box elsewhere: not proof it is the same object
         return tuple(cands[i])
 
+    def _outward(self) -> float:
+        """How far the object has moved away from its source region's middle
+        since it came into view. 0 when it was only uncovered (its box grew) or
+        is being put back."""
+        x0, y0, x1, y1 = self.source.box
+        middle = np.array([(x0 + x1) / 2, (y0 + y1) / 2])
+        was, now = (np.linalg.norm((b[:2] + b[2:]) / 2 - middle) for b in (self._out_box, self._box))
+        return min(_shift(self._box, self._out_box), float(now - was))
+
     def update(self, t: float, detections: Sequence, hands: np.ndarray) -> List[str]:
         if self.done:
             return []
+        if self._watched is None or not 0 <= t - self._watched <= LOST_S:
+            self._sighted = t         # a gap in the video hides nothing: start watching anew
+        self._watched = t
+        hidden = t - self._sighted >= HIDDEN_S
+        if any(label == self.label for label, _ in detections):
+            self._sighted = t
         box = self._track(t, detections)
         if box is None:
             return []
+        if self._pos is None:         # a fresh lock
+            self._out_box = np.array(box, dtype=np.float32) if hidden and self.source is not None else None
         x0, y0, x1, y1 = box
         pos = np.array([(x0 + x1) / 2, (y0 + y1) / 2], dtype=np.float32)
         size = max(x1 - x0, y1 - y0)
@@ -221,9 +244,11 @@ class CarryVerifier:
         if phase == 0:
             # Once touched, still is not enough: a hand the tracker lost may be holding it.
             if still and (self._touch_t is None or released):
-                self._rest_box = self._box
+                self._rest_box, self._out_box = self._box, None
             elif touching and self._rest_box is not None and _shift(self._box, self._rest_box) >= PICK_SIZES * self._size:
                 self._carry_box, name = self._rest_box, "pick"
+            elif touching and self._out_box is not None and self._outward() >= LEAVE_SIZES * self._size:
+                self._carry_box, name = self._out_box, "pick"
         elif phase == 1:
             if touching and _shift(self._box, self._carry_box) >= MOVE_SIZES * self._size:
                 name = "move"

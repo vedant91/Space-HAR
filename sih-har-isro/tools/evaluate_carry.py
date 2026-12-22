@@ -1,12 +1,15 @@
 """
 Score pipeline/carry.py against rendered ground truth.
 
-    python tools/evaluate_carry.py runs/blender_audit_r1 [more dataset dirs] --out runs/carry_eval.json
+    python tools/evaluate_carry.py runs/crew_test [more dataset dirs] --out runs/carry_eval.json
 
 For every rendered take and each payload (red, yellow) the render records the
 box's true position per frame, so the true pick time (first movement) and
-place time (last movement) are known. Perception is the live one: frames go
-through tools/build_sequences' cached pass (shipped detector + MediaPipe), the
+place time (last movement) are known. It also records whether the camera could
+see it: a box that starts inside a closed container cannot be seen being picked
+until it comes out, so the pick's clock runs from then, and a place where the
+box is out of view afterwards is not scored. Perception is the live one: frames
+go through tools/build_sequences' cached pass (detector + MediaPipe), the
 verifier sees only detections and hand points.
 
 Regions are what an operator would draw: the box's resting place at the start
@@ -21,6 +24,9 @@ changed, so the object moves exactly as before but nothing shows a hand doing it
   hands_away     a hand is seen in a far corner after the pick: same (free drift)
   hands_never    no hand is ever observed: any event is false
   hands_absent   a hand is seen in a far corner throughout: any event is false
+And one plays the recording backwards, so the box is carried back to where it
+came from:
+  put_back       any event is false
 
 Synthetic renders of a scripted protocol: this measures the logic and the
 perception it runs on, not a real crew member.
@@ -40,12 +46,12 @@ from pipeline.carry import _iou as overlap  # noqa: E402
 from pipeline.carry import CLEAR_FRAMES, CLEAR_MARGIN, REST_S, CarryVerifier, Region, hand_near, hand_points  # noqa: E402
 
 OBJECTS = ("red_box", "yellow_box")
-PICK_WINDOW = (-0.5, 1.5)          # seconds around the first true movement
+PICK_WINDOW = (-0.5, 1.5)          # seconds: from the first true movement, to this long after it can be seen
 PLACE_WINDOW = (0.0, REST_S + 1.5)  # seconds: from the last true movement, to this long after the release shows
 
 
 def truth(cam_dir: Path, resolution) -> dict:
-    """Per object: normalised boxes per frame, first and last moving frame."""
+    """Per object: normalised boxes and visibility per frame, first and last moving frame."""
     payload = json.loads((cam_dir / "payload.json").read_text(encoding="utf-8"))
     w, h = resolution
     out = {}
@@ -53,7 +59,8 @@ def truth(cam_dir: Path, resolution) -> dict:
         boxes = np.array([[b / s for b, s in zip(p[name]["bbox"], (w, h, w, h))] for p in payload])
         centers = (boxes[:, :2] + boxes[:, 2:]) / 2
         moving = np.where(np.linalg.norm(np.diff(centers, axis=0), axis=1) > 0.5 / w)[0]
-        out[name] = {"boxes": boxes, "first": int(moving[0]) + 1, "last": int(moving[-1]) + 1}
+        out[name] = {"boxes": boxes, "seen": np.array([bool(p[name]["visible"]) for p in payload]),
+                     "first": int(moving[0]) + 1, "last": int(moving[-1]) + 1}
     return out
 
 
@@ -82,6 +89,7 @@ NO_HAND = np.zeros((0, 4), dtype=np.float32)
 FAR_HAND = np.array([[0.02, 0.02, 1.0, 15], [0.02, 0.05, 1.0, 16]], dtype=np.float32)
 NEGATIVES = {"hands_lost": (NO_HAND, True), "hands_away": (FAR_HAND, True),
              "hands_never": (NO_HAND, False), "hands_absent": (FAR_HAND, False)}
+FALSE = ("early_pick", "early_place", "false_place", "put_back", *NEGATIVES)     # each is an event nothing supports
 
 
 def run(verifier: CarryVerifier, poses, dets, wh, fps, replace=None, after_pick=False) -> dict:
@@ -106,9 +114,9 @@ def false_events(name, target, source, poses, dets, wh, fps) -> dict:
 
 
 def evaluate_take(take_dir: Path) -> dict:
-    """One row per take. A place is unobservable when the video ends before
-    the object could be seen at rest (`place_ok` None); a decoy is invalid when
-    its region covers where the object really ends up (`false_place` None)."""
+    """One row per take. A pick or place the camera could not see is not scored
+    (None); a decoy is invalid when its region covers where the object really
+    ends up (`false_place` None)."""
     from build_sequences import _frame_inputs, _load_take
 
     loaded = _load_take(take_dir)
@@ -123,16 +131,20 @@ def evaluate_take(take_dir: Path) -> dict:
         source, target = grown("source", g["boxes"][0]), grown("target", g["boxes"][-1])
         events = run(CarryVerifier(name, target, source), poses, dets, wh, fps)
         decoy_region = grown("decoy", gt[other]["boxes"][-1])
-        end = g["boxes"][-1]
-        decoy_valid = not decoy_region.contains(((end[0] + end[2]) / 2, (end[1] + end[3]) / 2))
+        end = ((g["boxes"][-1][0] + g["boxes"][-1][2]) / 2, (g["boxes"][-1][1] + g["boxes"][-1][3]) / 2)
+        decoy_valid = not decoy_region.contains(end)
         decoy = run(CarryVerifier(name, decoy_region, source), poses, dets, wh, fps) if decoy_valid else {}
         t_first, t_last = g["first"] / fps, g["last"] / fps
         shown = release_frame(cam_dir, g["boxes"], g["last"])
-        observable = shown is not None and (len(poses) - 1 - shown) / fps >= REST_S + 0.5
+        observable = shown is not None and g["seen"][shown:len(poses)].sum() / fps >= REST_S + 0.5
+        up = next((i / fps for i in range(g["first"], len(poses)) if g["seen"][i]), None)   # the pick can be seen from here
+        back = run(CarryVerifier(name, target, source), poses[::-1], dets[::-1], wh, fps)
         pick, place = events.get("pick"), events.get("place")
         row[name] = {
             "true_pick_s": round(t_first, 2), "true_place_s": round(t_last, 2), "events": events,
-            "pick_ok": pick is not None and PICK_WINDOW[0] <= pick - t_first <= PICK_WINDOW[1],
+            "pick_shown_s": None if up is None else round(up, 2),
+            "pick_ok": None if up is None else pick is not None and t_first + PICK_WINDOW[0] <= pick <= up + PICK_WINDOW[1],
+            "early_pick": pick is not None and pick < t_first + PICK_WINDOW[0],
             "pick_latency_s": None if pick is None else round(pick - t_first, 2),
             "move_ok": "move" in events,
             "release_shown_s": None if shown is None else round(shown / fps, 2),
@@ -140,6 +152,7 @@ def evaluate_take(take_dir: Path) -> dict:
                          and place - shown / fps <= PLACE_WINDOW[1]) if observable else None,
             "early_place": place is not None and place < t_last,
             "false_place": ("place" in decoy) if decoy_valid else None,
+            "put_back": None if source.contains(end) else bool(back),
             **{k: None if v is None else bool(v)
                for k, v in false_events(name, target, source, poses, dets, wh, fps).items()},
         }
@@ -170,7 +183,7 @@ def main():
         lat = [c["pick_latency_s"] for c in carries if c["pick_latency_s"] is not None]
         report["sets"][str(d)] = {
             "takes": len(rows), "carries": len(carries),
-            **{k: count(k) for k in ("pick_ok", "move_ok", "place_ok", "false_place", "early_place", *NEGATIVES)},
+            **{k: count(k) for k in ("pick_ok", "move_ok", "place_ok", *FALSE)},
             "pick_latency_s_median": round(float(np.median(lat)), 2) if lat else None, "rows": rows}
         print(str(d), json.dumps({k: v for k, v in report["sets"][str(d)].items() if k != "rows"}), flush=True)
     if args.out:

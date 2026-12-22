@@ -129,7 +129,7 @@ def carries(row) -> dict:
     def count(key):
         scored = [bool(c[key]) for c in cs if c[key] is not None]
         return sum(scored), len(scored)
-    false = [count(k) for k in ("false_place", "early_place", *ec.NEGATIVES)]
+    false = [count(k) for k in ec.FALSE]
     return {"pick_recall": count("pick_ok"), "move_recall": count("move_ok"), "place_recall": count("place_ok"),
             "carry_false": (sum(f for f, _ in false), sum(n for _, n in false))}
 
@@ -218,14 +218,18 @@ def main():
     ap.add_argument("--compare", type=Path, help="An earlier report to print beside this one")
     ap.add_argument("--model", type=Path, default=MODEL, help="Activity checkpoint to score (default: the shipped one)")
     ap.add_argument("--detector", type=Path, default=DETECTOR, help="Box detector to score (default: the shipped one)")
+    ap.add_argument("--takes", help="Comma-separated take numbers to score instead of all of them")
     ap.add_argument("--workers", type=int, default=3)
     ap.add_argument("--no-speed", action="store_true", help="Skip the live speed measurement")
     args = ap.parse_args()
     from pipeline.provenance import code_revision, sha256_file
     takes = [t for t in sorted(args.dataset.glob("take_*")) if (t / "meta.json").exists()
              and json.loads((t / "meta.json").read_text(encoding="utf-8"))["tag"] not in SKIP_TAGS]
-    if not takes:
-        sys.exit(f"refusing: no rendered takes under {args.dataset}")
+    if args.takes:
+        wanted = {f"take_{int(n):04d}" for n in args.takes.split(",")}
+        takes = [t for t in takes if t.name in wanted]
+    if not takes or (args.takes and len(takes) != len(wanted)):
+        sys.exit(f"refusing: no such finished takes under {args.dataset}")
     before = json.loads(args.compare.read_text(encoding="utf-8")) if args.compare else None
     if before and [r["take"] for r in before["takes"]] != [t.name for t in takes]:
         sys.exit("refusing: --compare was scored on different takes")
