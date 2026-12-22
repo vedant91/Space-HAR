@@ -46,6 +46,8 @@ from config.experiment_config import SKELETON_FEATURES
 logger = logging.getLogger(__name__)
 
 NUM_LANDMARKS = 33
+CASE_EMA = 0.95          # per frame: a body passing in front of the case must not shake its frame
+CASE_UNIT = 4.0          # case sizes per feature unit, so that features stay around 1
 FEATURE_DIM = SKELETON_FEATURES  # single source of truth: config.SKELETON_FEATURES (132)
 
 # MediaPipe Pose indices (mirrors data_generation/synthetic_pose.py)
@@ -117,6 +119,7 @@ class RackFrameNormalizer:
         # when that frame produced zeros. to_rack_xy() reuses it so anything
         # else in the frame (box centroids) lands in the SAME rack frame.
         self._last = None
+        self._case = None   # smoothed main box: centre x, centre y, size (pixels)
 
     # ── public ────────────────────────────────────────────────────────────
 
@@ -124,6 +127,7 @@ class RackFrameNormalizer:
         self._rep = None
         self._scale = None
         self._last = None
+        self._case = None
 
     @property
     def initialized(self) -> bool:
@@ -220,6 +224,35 @@ class RackFrameNormalizer:
         out[:, 3] = vis
         return out.reshape(-1).astype(np.float32)
 
+    def normalize_to_case(self, skel: np.ndarray, detections, frame_wh) -> np.ndarray:
+        """
+        The same job as normalize(), with the payload case as the frame: origin
+        at the middle of the main box, unit CASE_UNIT times its size, square
+        pixels, not turned. normalize() takes its frame from the torso, because
+        YOLO boxes have no angle: with nobody found, or a body pointing at the
+        camera, that frame is gone and the boxes with it. This one stays. Boxes
+        are absent only until the case has been seen once.
+
+        No depth: z is a different quantity in every pose network.
+        """
+        p = np.asarray(skel, dtype=np.float32).reshape(NUM_LANDMARKS, 4)
+        for d in detections or []:
+            if d.label == "main_box":
+                x0, y0, x1, y1 = d.bbox
+                if x1 > x0 and y1 > y0:
+                    now = np.array([(x0 + x1) / 2, (y0 + y1) / 2, math.sqrt((x1 - x0) * (y1 - y0))])
+                    self._case = now if self._case is None else CASE_EMA * self._case + (1 - CASE_EMA) * now
+                break
+        out = np.zeros_like(p)
+        self._last = None
+        if self._case is not None:
+            wh = np.asarray(frame_wh, dtype=float)
+            self._last = (1.0, 0.0, self._case[:2] / wh, CASE_UNIT * self._case[2] / wh)
+            if np.any(p[:, 3] > 0.5):
+                out[:, :2] = self.to_rack_xy(p[:, :2])
+                out[:, 3] = p[:, 3]
+        return out.reshape(-1)
+
     def to_rack_xy(self, xy) -> Optional[np.ndarray]:
         """
         Map image-normalised (N, 2) points into the rack frame with exactly
@@ -238,7 +271,7 @@ class RackFrameNormalizer:
         # rotate by −θ (image frame → rack frame)
         rx = cos_t * d[:, 0] + sin_t * d[:, 1]
         ry = -sin_t * d[:, 0] + cos_t * d[:, 1]
-        return np.stack([rx / scale, ry / scale], axis=1)
+        return (np.stack([rx, ry], axis=1) / scale).astype(np.float32)
 
     # ── internal ──────────────────────────────────────────────────────────
 

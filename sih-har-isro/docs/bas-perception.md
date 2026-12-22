@@ -37,21 +37,35 @@ continue the forearm past the wrist.
 | Spacesuit, 60 to 95 degrees (3) | 5% | 14% |
 | Spacesuit, more than 95 degrees (2) | 18% | 21% |
 
-What it means for the step classifier: the shipped design and input contract, trained
-on 22 takes, scored on the other six, exact visible boxes for all, 14 epochs, last
-weights. Mean over takes; range over three random starts (two for the control).
+**What the step classifier makes of it.** The first version of this part was wrong: it gave
+every box an upright frame, which the live detector never does (`Detection.rect` is always
+`None`), and concluded that MediaPipe's skeleton adds nothing. Measured again with features
+as the live system builds them: 22 training takes, six scored, exact visible boxes, 14
+epochs, last weights, mean and range over three random starts.
 
-| Input | Station clothes (3 takes) | Spacesuit (3 takes) |
-|---|---:|---:|
-| Boxes, no skeleton | 71% (70-72) | 69% (68-69) |
-| MediaPipe | 72% (70-76) | 71% (67-75) |
-| yolo26s-pose | 83% (75-88) | 76% (72-81) |
-| True skeleton | 96% (95-96) | 76% (74-78) |
+| Features relative to | Skeleton | Station clothes (3 takes) | Spacesuit (3 takes) |
+|---|---|---:|---:|
+| the picture | none, boxes only | 71% (70-72) | 68% (68-69) |
+| the body, as shipped (`pose132+obj11`) | MediaPipe | 75% (68-80) | 75% (70-78) |
+| | yolo26s-pose | 93% (92-95) | 67% (64-70) |
+| | true skeleton | 96% (93-100) | 76% (72-80) |
+| the payload case, new (`case132+obj11`) | MediaPipe | 91% (88-93) | 81% (81-82) |
+| | yolo26s-pose | 93% (92-95) | 71% (69-73) |
+| | true skeleton | 99% (99-100) | 98% (98-99) |
 
-MediaPipe's skeleton adds nothing measurable to the boxes. A right one would, so the
-classifier is not retrained on MediaPipe again: it waits for the shared skeleton. In the
-spacesuit the skeleton is not the only limit: take 20, lying on its side, stays at 31%
-even with the true one. Training has few takes in such attitudes.
+Six takes are few. Over all 28 takes in five rounds, each take scored by a network that did
+not train on it, the new layout gives MediaPipe 84% / 87% and yolo26s-pose 90% / 84%
+(clothes / suit). In the suit the two skeletons are not told apart. The same check of the
+old layout was still running when this was written.
+
+YOLO boxes have no angle, so `pipeline/rack_frame.py` takes its frame from the torso. When
+nobody is found, or the body points at the camera, every feature becomes zero, the boxes'
+too: in 16% of suit frames with yolo26s-pose, 0.2% with MediaPipe. The new layout hangs the
+same 143 numbers on the main box. For the next training: `tools/build_sequences.py
+--rack-normalize --layout case132+obj11`. The shipped model keeps its recorded layout.
+
+Limits: synthetic development takes, exact boxes, one viewpoint. A wrong case detection
+shifts everything, so confirm the gain with the real detector before promoting a model.
 
 On 143 frames of real NASA ISS video with hand boxes drawn by an AI model (Claude) before
 any network was run, MediaPipe finds 72 of 154 hands and reports a hand on 43 of 56

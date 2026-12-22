@@ -29,6 +29,9 @@ no second implementation to drift.
                   layout "pose132+obj11"  : pose + 3 boxes x
                                             (cx, cy, vis) + 2 wrist-
                                             to-nearest-box distances 143
+                  layout "case132+obj11"  : the same 143, relative to the case:
+                                            normalize_to_case(pose), which holds
+                                            also while no body is found
                   absent box -> vis 0 + ABSENT, written AFTER the
                   transform so absence is constant, never rack-relative
                                             |
@@ -76,7 +79,9 @@ from pipeline.rack_frame import L_WRIST, R_WRIST, NUM_LANDMARKS, pick_rack_rect 
 
 LEGACY_LAYOUT = "pose132"          # every checkpoint written before layouts were recorded
 OBJECT_LAYOUT = "pose132+obj11"
-LAYOUT_DIMS = {LEGACY_LAYOUT: SKELETON_FEATURES, OBJECT_LAYOUT: MODEL_FEATURE_DIM}
+CASE_LAYOUT = "case132+obj11"      # the same slots, relative to the payload case instead of the body
+LAYOUT_DIMS = {LEGACY_LAYOUT: SKELETON_FEATURES, OBJECT_LAYOUT: MODEL_FEATURE_DIM,
+               CASE_LAYOUT: MODEL_FEATURE_DIM}
 assert FEATURE_LAYOUT in LAYOUT_DIMS, f"config FEATURE_LAYOUT {FEATURE_LAYOUT!r} unknown"
 
 BOX_LABELS = ("red_box", "yellow_box", "main_box")
@@ -104,11 +109,15 @@ def build_frame_features(pose: np.ndarray, detections, frame_wh: Tuple[int, int]
     see every frame in order.
     """
     pose = np.asarray(pose, dtype=np.float32).reshape(-1)
-    if normalizer is not None:
+    if layout == CASE_LAYOUT:
+        if normalizer is None:
+            raise ValueError(f"layout {layout!r} is relative to the case: it needs rack normalisation")
+        pose = normalizer.normalize_to_case(pose, detections, frame_wh)
+    elif normalizer is not None:
         pose = normalizer.normalize(pose, rack_rect=pick_rack_rect(detections))
     if layout == LEGACY_LAYOUT:
         return pose
-    if layout != OBJECT_LAYOUT:
+    if layout not in LAYOUT_DIMS:
         raise ValueError(f"unknown feature layout {layout!r}")
 
     obj = np.full(OBJECT_FEATURES, ABSENT, dtype=np.float32)

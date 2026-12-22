@@ -122,6 +122,8 @@ No dataset of astronauts doing this protocol exists, so the training data is **g
   <img src="sih-har-isro/docs/readme/results.png" alt="Left: tracked joints of HMR3DNet versus a pretrained model at 30, 60, 90 and 180 degrees of roll. Right: YOLOv8n mAP@50 before and after fine-tuning" width="100%">
 </p>
 
+> **Correction, December 2026: do not quote the rows measured on renders** (synthetic validation, HMR3DNet, step classifier, and the chart above for them). Until 22 December 2026 the rendered suit did not follow its skeleton: the picture showed a rigid figure while the labels described a reaching one ([details](sih-har-isro/docs/object-carry.md)). The renderer is fixed and now refuses such takes; the models still have to be trained and measured again. The row for the unseen real clip was not scored on renders.
+
 Every number below comes from runs or clips the reported model **never trained on**, held out by whole take or whole clip, **never by frame** (neighbouring frames are near-duplicates, so a frame split would leak and inflate every score).
 
 | Component | Metric | Before | After |

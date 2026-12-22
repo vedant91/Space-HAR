@@ -148,3 +148,48 @@ class TestPoseInterpolationLatchedState:
             pose = _make_pose(90.0 + angle).reshape(-1)
             f = build_frame_features(pose, _dets(True, True, False, rect_angle=angle), WH, norm)
             assert _vis_slots(f, "yellow_box")[2] == 0.0
+
+
+class TestCaseFrame:
+    """Layout "case132+obj11": positions relative to the payload case. The body frame of
+    "pose132+obj11" vanishes with the body and takes the boxes along."""
+    BOXES = {"main_box": (400, 200, 600, 300), "red_box": (280, 180, 320, 220)}
+
+    def _frame(self, norm, pose, boxes=None, wh=WH):
+        dets = [Det(label=k, bbox=b, centroid=((b[0] + b[2]) / 2, (b[1] + b[3]) / 2), rect=None)
+                for k, b in (self.BOXES if boxes is None else boxes).items()]
+        return build_frame_features(pose, dets, wh, norm, "case132+obj11")
+
+    def test_the_boxes_stay_when_nobody_is_found_or_the_body_points_at_the_camera(self):
+        body, end_on = _make_pose(90.0), _make_pose(90.0)
+        end_on[:, :2] = 0.5 + 0.02 * (end_on[:, :2] - 0.5)
+        seen = [self._frame(RackFrameNormalizer(), p.reshape(-1)) for p in (body, end_on, np.zeros_like(body))]
+        assert all(_vis_slots(f, "red_box").tolist() == _vis_slots(seen[0], "red_box").tolist() for f in seen)
+        assert _vis_slots(seen[0], "red_box")[2] == 1.0
+        assert (seen[1][-2:] >= 0).all() and seen[1][:SKELETON_FEATURES].any()       # hands measured to the box
+        assert (seen[2][-2:] == ABSENT).all() and not seen[2][:SKELETON_FEATURES].any()
+
+    def test_distance_and_place_of_the_camera_cancel_and_pixels_stay_square(self):
+        pose = _make_pose(90.0).reshape(-1)
+        near = self._frame(RackFrameNormalizer(), pose)
+        moved = pose.reshape(NUM_LANDMARKS, 4).copy()
+        moved[:, 0], moved[:, 1] = (moved[:, 0] * 1000 / 2 + 60) / 800, (moved[:, 1] * 500 / 2 + 90) / 600
+        boxes = {k: (b[0] / 2 + 60, b[1] / 2 + 90, b[2] / 2 + 60, b[3] / 2 + 90) for k, b in self.BOXES.items()}
+        far = self._frame(RackFrameNormalizer(), moved.reshape(-1), boxes, (800, 600))
+        assert np.allclose(near, far, atol=1e-5)
+        x, y, _ = _vis_slots(near, "red_box")          # 200 px left of the case, 50 px above it
+        assert x / y == pytest.approx(200 / 50)
+
+    def test_a_hidden_case_keeps_its_place_until_the_next_session(self):
+        norm, pose = RackFrameNormalizer(), _make_pose(90.0).reshape(-1)
+        red = {"red_box": self.BOXES["red_box"]}
+        unknown = self._frame(norm, pose, red)
+        assert _vis_slots(unknown, "red_box")[2] == 0.0 and not unknown[:SKELETON_FEATURES].any()
+        shown = self._frame(norm, pose)
+        assert np.array_equal(_vis_slots(self._frame(norm, pose, red), "red_box"), _vis_slots(shown, "red_box"))
+        norm.reset()
+        assert _vis_slots(self._frame(norm, pose, red), "red_box")[2] == 0.0
+
+    def test_it_needs_the_normaliser(self):
+        with pytest.raises(ValueError, match="rack"):
+            self._frame(None, _make_pose(90.0).reshape(-1))
