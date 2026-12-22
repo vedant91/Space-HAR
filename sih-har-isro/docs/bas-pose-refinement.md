@@ -1,5 +1,14 @@
 # BAS pose refinement
 
+> **Correction, 22 December 2026: the renders were wrong.** `blender/bas_har/common.py`
+> `join()` dropped the vertex groups that tie the suit to its skeleton, from the first
+> Blender commit (`fbfd5e54`) until this date. The rendered astronaut stood rigid with
+> its arms hanging while the boxes floated by themselves, and the labels described the
+> reaching skeleton nobody could see. Every render-based number on this page was
+> measured on such images, and models trained from `blender/` renders almost certainly
+> learned from them. Joint errors compared predictions from a rigid suit with a moving skeleton. Renders are now refused when suit and skeleton differ by
+> more than 1 cm. Re-render, retrain and re-measure before quoting anything here.
+
 The refined monitor view runs MediaPipe and the existing RGB HMR crop model. The first BAS lifter combines their estimates, then a 1,561,699-parameter residual network corrects the horizontal, vertical and hip-relative depth coordinates of all 33 joints. The new network was trained from scratch on labelled Blender renders. It retains the input visibility scores and uses the existing timestamp-based depth filter and rigid-bone renderer.
 
 Training used 42 original training takes and 28 additional, more densely rendered takes (632 additional RGB observations) from four camera mounts and three lighting conditions. Checkpoint selection used nine separate validation takes. Epoch 44 of 45 had the lowest validation joint-position error. Twelve further animation seeds were reserved for evaluation.

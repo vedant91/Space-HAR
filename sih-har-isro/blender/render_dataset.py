@@ -52,6 +52,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import build_scene                                   # noqa: E402
+from bas_har import astronaut as ASTRO               # noqa: E402
 from bas_har import groundtruth as GT                # noqa: E402
 from bas_har import materials as M                   # noqa: E402
 from bas_har import render as R                      # noqa: E402
@@ -208,6 +209,15 @@ def render_take(spec: dict, out_root: Path, resolution, samples: int,
     meta = built["meta"]
     rig = built["crew"]["rig"]
     payload = built["payload"]
+
+    # The labels come from the skeleton, the picture from the suit: refuse a
+    # take in which they are not the same pose.
+    for frame in (scene.frame_start, (scene.frame_start + scene.frame_end) // 2, scene.frame_end):
+        scene.frame_set(frame)
+        error = ASTRO.skin_error(built["crew"])
+        if error > 0.01:
+            raise RuntimeError(f"take {spec['index']}: the rendered suit is {error:.3f} m from its skeleton at "
+                               f"frame {frame}. The labels would not describe the images.")
 
     take_dir.mkdir(parents=True, exist_ok=True)
     per_camera = {}

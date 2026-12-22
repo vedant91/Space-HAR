@@ -552,3 +552,27 @@ def build_astronaut(mats: Dict, coll,
             obj.matrix_world = world
 
     return {"root": root, "rig": rig, "body": body, "ik": targets, "bones": BONES}
+
+
+def skin_error(crew: Dict, bones=("hand.L", "hand.R", "forearm.L", "forearm.R", "head")) -> float:
+    """Largest distance (m), at the current frame, between where the RENDERED
+    suit puts a body part and where its bone does. Ground truth is read from
+    the bones and the picture from the mesh, so anything but ~0 means the
+    labels describe a pose the image does not show. That happened: the join
+    dropped the vertex groups and every render before 22 December 2026 shows a
+    rigid suit beside a floating box, labelled as a reach."""
+    rig, body = crew["rig"], crew["body"]
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    posed, shown = rig.evaluated_get(depsgraph), body.evaluated_get(depsgraph)
+    index = {g.name: g.index for g in body.vertex_groups}
+    missing = [b for b in bones if b not in index]
+    if missing:
+        return float("inf")
+    mesh, worst = shown.to_mesh(), 0.0
+    for bone in bones:
+        ids = [v.index for v in body.data.vertices if any(g.group == index[bone] for g in v.groups)]
+        follow = posed.matrix_world @ posed.pose.bones[bone].matrix @ rig.data.bones[bone].matrix_local.inverted()
+        for i in ids[::max(len(ids) // 20, 1)]:
+            worst = max(worst, (shown.matrix_world @ mesh.vertices[i].co - follow @ body.data.vertices[i].co).length)
+    shown.to_mesh_clear()
+    return worst

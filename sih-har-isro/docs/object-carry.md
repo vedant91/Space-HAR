@@ -1,5 +1,14 @@
 # Object carry: pick, move and place for any named object
 
+> **Correction, 22 December 2026: the renders were wrong.** `blender/bas_har/common.py`
+> `join()` dropped the vertex groups that tie the suit to its skeleton, from the first
+> Blender commit (`fbfd5e54`) until this date. The rendered astronaut stood rigid with
+> its arms hanging while the boxes floated by themselves, and the labels described the
+> reaching skeleton nobody could see. Every render-based number on this page was
+> measured on such images, and models trained from `blender/` renders almost certainly
+> learned from them. In particular "hand tracking finds 38% of wrists" compared the tracker with hands that were not in the picture. Renders are now refused when suit and skeleton differ by
+> more than 1 cm. Re-render, retrain and re-measure before quoting anything here.
+
 `pipeline/carry.py` verifies a carry without a per-procedure classifier. It
 follows one named object and the crew member's forearms, and confirms:
 
@@ -18,6 +27,29 @@ Status: wired into project setup as the `carry` library (docs/project-setup.md,
 "Name your own objects"); measured below on renders only, not on a real camera. The detector it was measured with is the shipped payload YOLO
 (red, yellow, main box). Open-vocabulary detection is measured below and is
 not good enough yet to replace it.
+
+## MediaPipe Hand Landmarker, 22 December 2026
+
+`hand_landmarker.task` (7.8 MB, sha256 `fbc2a300...`, 14 ms a crop on CPU), kept out of
+git in `runs/weights/`. Measured on 175 frames of the 8 audit attitudes rendered with
+the corrected suit (192 visible wrists), then by eye on unlabelled footage.
+
+| Corrected renders, bulky glove | Within half a torso | Within a quarter |
+|---|---:|---:|
+| Body tracker wrist (deployed, pose lite) | 58% | 31% |
+| Body tracker wrist, pose full | 55% | 28% |
+| Hand model, whole frame | 1% | 0% |
+| Hand model, zoomed on the body tracker's wrist | 3% | 1% |
+| Hand model, zoomed on the true wrist | 7% | 5% |
+
+| Unlabelled footage | Frames where it reports a hand |
+|---|---:|
+| 5 AI clips, spacesuit gloves | 0-6% |
+| 8 real NASA ISS clips, bare hands or thin gloves (320 x 180) | 113/222 in the best, 7/510 in the worst |
+
+It cannot see bulky pressure-suit gloves, even perfectly cropped. It does work on real
+station crew with bare hands and thin blue gloves, so the code is not the cause; the
+NASA rates are not recall, many of those frames show no hand and a few hits are wrong.
 
 ## Correction, 22 December 2026: hand evidence
 
