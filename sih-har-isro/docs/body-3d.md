@@ -97,6 +97,25 @@ AI-made clips are not in the repository, and clips that are missing are skipped.
   Without Apple Vision, someone wholly in front of or behind another person is missed.
 - The mesh has one adult build; it is scaled to the person, not fitted to their shape.
 
+## Tried and not adopted
+
+**`yolo26s-pose.pt` without Apple Vision** (Ultralytics release v8.4.0, 24 MB, AGPL-3.0). It looked for the
+people and our network confirmed them, as it does for Apple Vision. Same labelled frames, each reached
+by following the clip for 72 frames:
+
+| | Suit, our network | Suit, with YOLO26 | Crew, our network | Crew, with YOLO26 |
+|---|---|---|---|---|
+| People found | 40 of 40 | 39 of 40 | 53 of 55 | 53 of 55 |
+| Bodies too many | 0 | 0 | **1** | 10 |
+| Visible joints right | 79% | **90%** | 86% | **91%** |
+| Visible wrists right | 92% | **95%** | 86% | **93%** |
+| Empty frames with a body | **0 of 21** | 1 of 21 | | |
+
+On the two suit clips our network never trained on, joints went from 81% to 98%. But both networks take the
+same wall panel for a person (7 of the 10 surplus bodies), so one does not catch the other's mistake.
+Following such a panel also slows the search to 3 a second on an M1 Pro. Dropping the rule that lets our
+network confirm somebody alone did not help. YOLO26 alone drew bodies in 3 of 21 empty frames after 12 frames.
+
 ## Train again
 
 ```sh
