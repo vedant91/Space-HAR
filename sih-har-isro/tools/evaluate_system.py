@@ -1,9 +1,9 @@
 """
 One command, every layer, the same takes: the baseline each change is judged by.
 
-    python tools/evaluate_system.py runs/blender_audit_r1 --out runs/system_eval/today.json
-    python tools/evaluate_system.py runs/blender_audit_r1 --out runs/system_eval/new.json \
-        --compare runs/system_eval/today.json
+    python tools/evaluate_system.py runs/crew_test --out runs/system_eval/today.json
+    python tools/evaluate_system.py runs/crew_test --out runs/system_eval/new.json \
+        --detector runs/new_boxes.pt --model runs/new_lstm.pt --compare runs/system_eval/today.json
 
 Scores objects, hands, activity, procedure, carries and false confirmations
 against the renders' own ground truth, then live speed, next to the MVP targets.
@@ -11,6 +11,7 @@ Perception is the live one, cached per take; a first run is minutes, later runs
 about one. Ranges are 95% bootstrap intervals over takes, because the frames of
 one take are not independent samples. A target is marked met only when the whole
 range clears it: zero false events in 90 chances shows "below about 3%", not 0.
+Takes that record the crew's outfit are also reported per outfit.
 
 Synthetic renders only. Run generated or real footage as its own dataset and
 report it separately; never pool them with this.
@@ -20,6 +21,7 @@ import json
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -31,12 +33,14 @@ sys.path.insert(1, str(REPO / "tools"))
 import evaluate_carry as ec  # noqa: E402
 
 MODEL = REPO / "models" / "lstm_blender_core.pt"
+DETECTOR = REPO / "models" / "yolo_boxes.pt"
 SKIP_TAGS = ("skip", "recover", "heldout_view")
 WRISTS, ARMS = (15, 16), (11, 12, 13, 14, 15, 16)
 # name: (what it is, MVP target or None, True when higher is better)
 METRICS = {
     "object_recall": ("Payload found, IoU >= 0.5", 0.95, True),
     "object_precision": ("Payload boxes that are right", 0.95, True),
+    "object_hidden": ("Fully hidden payload reported anyway", 0.05, False),
     "body_found": ("Frames with a body", None, True),
     "wrist_seen": ("Visible wrists the tracker reports as visible", 0.90, True),
     "wrist_pck": ("Visible wrists within half a torso", 0.90, True),
@@ -51,20 +55,26 @@ METRICS = {
 }
 
 
-def objects(dets, wh, truth_boxes, visible) -> dict:
-    (w, h), found, shown, right, made = wh, 0, 0, 0, 0
+def objects(dets, wh, truth_boxes, payload) -> dict:
+    """A box nothing of which can be seen must not be reported, even at the
+    right place: that is memory of the scene, not sight."""
+    (w, h), found, shown, right, made, ghosts, hidden = wh, 0, 0, 0, 0, 0, 0
     for i, frame in enumerate(dets):
         for name in ec.OBJECTS:
             boxes = [np.array(d.bbox) / [w, h, w, h] for d in frame if d.label == name]
             hits = [ec.overlap(b, truth_boxes[name]["boxes"][i]) >= 0.5 for b in boxes]
-            if visible[i][name]:
+            if payload[i][name]["visible"]:
                 shown += 1
                 found += any(hits)
                 made += len(boxes)
                 right += sum(hits)
+            elif payload[i][name]["visible_fraction"] == 0:
+                hidden += 1
+                ghosts += bool(boxes)
+                made += len(boxes)
             else:
-                made += sum(not hit for hit in hits)   # finding a mostly hidden box is not an error
-    return {"object_recall": (found, shown), "object_precision": (right, made)}
+                made += sum(not hit for hit in hits)   # finding a sliver of a box is neither required nor wrong
+    return {"object_recall": (found, shown), "object_precision": (right, made), "object_hidden": (ghosts, hidden)}
 
 
 def hands(poses, truth_pose) -> dict:
@@ -86,27 +96,30 @@ def hands(poses, truth_pose) -> dict:
     return {**out, "wrist_seen": rate(WRISTS, lambda j: lm[:, j, 3] >= 0.5), "wrist_pck": rate(WRISTS, near), "arm_pck": rate(ARMS, near)}
 
 
-def activity(poses, dets, wh, labels, fps) -> dict:
+def activity(poses, dets, wh, labels, fps, model=MODEL) -> dict:
     """The deployed classifier and state machine on the deployed features."""
     import evaluate_real
     from build_sequences import take_features
+    from config.experiment_config import FPS
     from pipeline.features import windows
     from pipeline.state_machine import ExperimentStateMachine
 
-    runner = evaluate_real.LSTMRunner(str(MODEL))
+    runner = evaluate_real.LSTMRunner(str(model))
     contract = runner.contract
     feats = take_features(poses, dets, wh, bool(contract["rack_normalized"]), contract["feature_layout"])
     stamps = np.arange(len(feats)) / fps
     scored = [(runner.predict(x)[0], y) for x, y in windows(feats, labels, stride=1, sample_every=contract["sample_every"], timestamps=stamps)]
-    machine, begun, false = ExperimentStateMachine(), 0, []
-    machine.on_step_completed = lambda rec: false.append(rec.step_id > begun)
+    machine, begun, false = ExperimentStateMachine(), set(), []
+    machine.on_step_completed = lambda rec: false.append(rec.step_id not in begun)
     live = windows(feats, None, stride=1, purity=0.0, sample_every=contract["sample_every"], timestamps=stamps)
     for k, (x, _) in enumerate(live):
-        last = min((k + len(x) - 1) * contract["sample_every"], len(labels) - 1)
-        begun = max(begun, int(labels[:last + 1].max()))
+        seconds = (k + len(x) - 1) * contract["sample_every"] / FPS     # when this window's last sample was taken
+        last = min(int(seconds * fps), len(labels) - 1)
+        begun.update(labels[:last + 1].tolist())
         machine.feed_prediction(*runner.predict(x))
+    in_order = bool(np.all(np.diff(labels) >= 0)) and set(labels.tolist()) == set(range(1, 9))   # else it must not complete
     return {"activity_accuracy": (sum(int(p) == int(y) for p, y in scored), len(scored)),
-            "procedure_complete": (int(machine.get_status_summary()["experiment_complete"]), 1),
+            "procedure_complete": (int(machine.get_status_summary()["experiment_complete"]), 1) if in_order else (0, 0),
             "procedure_false": (int(sum(false)), max(len(false), 1))}
 
 
@@ -121,19 +134,21 @@ def carries(row) -> dict:
             "carry_false": (sum(f for f, _ in false), sum(n for _, n in false))}
 
 
-def one_take(path: str) -> dict:
+def one_take(path: str, model=MODEL, detector=DETECTOR) -> dict:
     from build_sequences import _frame_inputs, _load_take
+    from pipeline import yolo_detector
+    yolo_detector.DEFAULT_WEIGHTS = Path(detector)      # everything below builds its detector from this
     take = Path(path)
     loaded = _load_take(take)
     meta, cam_dir = loaded["meta"], loaded["dir"]
     poses, dets, wh, _ = _frame_inputs(str(take.parent), take, cam_dir, "mediapipe", True)
     payload = json.loads((cam_dir / "payload.json").read_text(encoding="utf-8"))
     n = min(len(poses), len(payload))
-    counts = {**objects(dets[:n], wh, ec.truth(cam_dir, meta["resolution"]), [{o: p[o]["visible"] for o in ec.OBJECTS} for p in payload]),
+    counts = {**objects(dets[:n], wh, ec.truth(cam_dir, meta["resolution"]), payload),
               **hands(poses, np.load(cam_dir / "pose_2d.npy")),
-              **activity(poses, dets, wh, np.load(cam_dir / "labels.npy")[:len(poses)], float(meta["fps"]))}
+              **activity(poses, dets, wh, np.load(cam_dir / "labels.npy")[:len(poses)], float(meta["fps"]), model)}
     carry = ec.evaluate_take(take)
-    return {"take": take.name, "tag": meta["tag"], "counts": {**counts, **carries(carry)}, "carry": carry}
+    return {"take": take.name, "tag": meta["tag"], "outfit": meta.get("outfit"), "counts": {**counts, **carries(carry)}, "carry": carry}
 
 
 def summarise(rows) -> dict:
@@ -156,13 +171,14 @@ def summarise(rows) -> dict:
     return out
 
 
-def speed(take: Path, frames: int = 90) -> dict:
+def speed(take: Path, model=MODEL, detector=DETECTOR, frames: int = 90) -> dict:
     """The deployed pipeline, frame by frame, nothing cached. The first 15 warm it up."""
     import cv2
     from pipeline.har_pipeline import HARPipeline
     pngs = sorted(next(p for p in take.iterdir() if p.is_dir()).glob("frames/*.png"))
     images = [cv2.imread(str(p)) for p in pngs[len(pngs) // 3:][:frames]]
-    pipe = HARPipeline(headless=True, enable_voice=False, enable_recording=False, use_threaded=False)
+    pipe = HARPipeline(headless=True, enable_voice=False, enable_recording=False, use_threaded=False,
+                       lstm_path=str(model), detector_weights=str(detector))
     ms = []
     try:
         for i, image in enumerate(images):
@@ -177,14 +193,17 @@ def speed(take: Path, frames: int = 90) -> dict:
 
 
 def show(report, before=None) -> str:
-    lines = [f"{'':46s}{'now':>16s}{'95% range':>14s}{'target':>9s}" + (f"{'before':>10s}" if before else "")]
+    outfits = report.get("by_outfit", {})
+    lines = [f"{'':46s}{'now':>16s}{'95% range':>14s}{'target':>9s}" + (f"{'before':>10s}" if before else "")
+             + "".join(f"{name:>9s}" for name in outfits)]
     for key, (what, target, higher) in METRICS.items():
         m = report["metrics"][key]
         ok = "  met" if target is not None and (m["low"] >= target if higher else m["high"] <= target) else ""
         goal = "" if target is None else f"{'>=' if higher else '<='}{target:.2f}"
         old = f"{before['metrics'][key]['rate']:10.3f}" if before and key in before["metrics"] else ""
         rate = f"{m['rate']:.3f} {m['good']}/{m['of']}"
-        lines.append(f"{what:46s}{rate:>16s}{m['low']:7.2f}-{m['high']:.2f}  {goal:>7s}{old}{ok}")
+        split = "".join(f"{part[key]['rate']:9.3f}" for part in outfits.values())
+        lines.append(f"{what:46s}{rate:>16s}{m['low']:7.2f}-{m['high']:.2f}  {goal:>7s}{old}{split}{ok}")
     s = report["speed"]
     lines.append(f"{'Median pick delay (target < 1 s)':46s}{report['metrics']['pick_delay_s_median']} s")
     if s:
@@ -197,6 +216,8 @@ def main():
     ap.add_argument("dataset", type=Path)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--compare", type=Path, help="An earlier report to print beside this one")
+    ap.add_argument("--model", type=Path, default=MODEL, help="Activity checkpoint to score (default: the shipped one)")
+    ap.add_argument("--detector", type=Path, default=DETECTOR, help="Box detector to score (default: the shipped one)")
     ap.add_argument("--workers", type=int, default=3)
     ap.add_argument("--no-speed", action="store_true", help="Skip the live speed measurement")
     args = ap.parse_args()
@@ -209,10 +230,13 @@ def main():
     if before and [r["take"] for r in before["takes"]] != [t.name for t in takes]:
         sys.exit("refusing: --compare was scored on different takes")
     with ProcessPoolExecutor(args.workers) as pool:
-        rows = list(pool.map(one_take, map(str, takes)))
+        rows = list(pool.map(partial(one_take, model=args.model, detector=args.detector), map(str, takes)))
+    outfits = sorted({r["outfit"] for r in rows if r["outfit"]})
     report = {"evidence": "synthetic Blender renders", "dataset": args.dataset.name, "code_revision": code_revision(),
-              "activity_model_sha256": sha256_file(MODEL), "detector_sha256": sha256_file(REPO / "models" / "yolo_boxes.pt"),
-              "metrics": summarise(rows), "speed": None if args.no_speed else speed(takes[0]), "takes": rows}
+              "activity_model": args.model.name, "activity_model_sha256": sha256_file(args.model),
+              "detector": args.detector.name, "detector_sha256": sha256_file(args.detector),
+              "metrics": summarise(rows), "by_outfit": {o: summarise([r for r in rows if r["outfit"] == o]) for o in outfits},
+              "speed": None if args.no_speed else speed(takes[0], args.model, args.detector), "takes": rows}
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, indent=1), encoding="utf-8")
     print(f"{len(rows)} takes, {report['evidence']}, {report['code_revision']}\n{show(report, before)}")

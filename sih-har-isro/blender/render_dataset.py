@@ -42,17 +42,21 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import random
 import sys
 import time
 from pathlib import Path
 
 import bpy
 import numpy as np
+from mathutils import Vector
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import build_scene                                   # noqa: E402
 from bas_har import astronaut as ASTRO               # noqa: E402
+from bas_har import common as C                      # noqa: E402
 from bas_har import groundtruth as GT                # noqa: E402
 from bas_har import materials as M                   # noqa: E402
 from bas_har import render as R                      # noqa: E402
@@ -60,6 +64,27 @@ from bas_har import render as R                      # noqa: E402
 NOMINAL = list(range(1, 9))
 SKIP_STEP2 = [1, 3, 4, 5, 6, 7, 8]
 RECOVER_STEP2 = [1, 3, 2, 3, 4, 5, 6, 7, 8]
+YELLOW_FIRST = [1, 2, 6, 7, 8, 3, 4, 5]
+NO_LOOK = [1, 2, 3, 5, 6, 8]
+
+
+def remount(camera, name: str, seed: int) -> None:
+    """Put the camera up a little differently, as every real installation is.
+    With one fixed mount the box detector learned where in the picture the
+    boxes usually are, and reported them inside the closed container.
+
+    Height runs from 5 cm below the preset to 30 above: at the preset the
+    container hides most of the left tray, about 20 cm higher both trays show,
+    and past 2.04 m the overhead structure is in the way."""
+    rng = random.Random(seed * 31 + 7)
+
+    def off(metres):
+        return Vector([rng.uniform(-metres, metres) for _ in range(3)])
+    location, target, lens, roll = R.CAMERA_PRESETS[name]
+    camera.location = Vector(location) + off(0.12)
+    camera.location.z = location[2] + rng.uniform(-0.05, 0.30)
+    camera.data.lens = lens * rng.uniform(0.92, 1.08)
+    C.look_at(camera, Vector(target) + off(0.08), roll=math.radians(roll + rng.uniform(-5.0, 5.0)))
 
 
 def build_plan(name: str) -> list:
@@ -181,6 +206,34 @@ def build_plan(name: str) -> list:
             dict(base, seed=807, roll=135.0, lighting="dim", tag="audit_dim_135"),
         ]
 
+    if name in ("crew_train", "crew_test"):
+        # Station clothes and the pressure suit, each in every row. The first
+        # sets rendered after the rigid suit was fixed (22 December 2026).
+        # Train and test share no seed, attitude, person or camera mount;
+        # crew_test is for the final measurement only.
+        rows = {"crew_train": [   # roll, yaw, pitch, lighting, distractors, sequence
+            (0, 0, 0, "nominal", "moderate", NOMINAL), (40, 0, 0, "nominal", "harsh", NOMINAL),
+            (85, 0, 0, "dim", "moderate", NOMINAL), (130, 0, 0, "nominal", "none", NOMINAL),
+            (180, 0, 0, "nominal", "moderate", NOMINAL), (-50, 0, 0, "single_fail", "moderate", NOMINAL),
+            (-95, 0, 0, "nominal", "harsh", NOMINAL), (-140, 0, 0, "dim", "none", NOMINAL),
+            (0, 45, 0, "nominal", "moderate", NOMINAL), (0, -45, 0, "single_fail", "harsh", NOMINAL),
+            (0, 0, 35, "nominal", "none", NOMINAL), (0, 0, -35, "dim", "moderate", NOMINAL),
+            (60, 0, 0, "dim", "harsh", NOMINAL), (155, 0, 0, "single_fail", "none", NOMINAL),
+            (0, 30, -20, "nominal", "moderate", NOMINAL), (25, 20, 0, "nominal", "moderate", YELLOW_FIRST),
+            (-20, 0, 0, "nominal", "none", YELLOW_FIRST), (-70, 0, 0, "nominal", "moderate", NO_LOOK)],
+            "crew_test": [
+            (15, 0, 0, "nominal", "moderate", NOMINAL), (110, 0, 0, "nominal", "harsh", NOMINAL),
+            (-160, 0, 0, "dim", "moderate", NOMINAL), (0, 65, 0, "nominal", "none", NOMINAL),
+            (0, -20, 50, "single_fail", "moderate", NOMINAL), (0, 0, -55, "nominal", "harsh", NOMINAL),
+            (-30, 0, 0, "nominal", "moderate", YELLOW_FIRST)]}[name]
+        # Training frames land on the activity model's 100 ms grid; test takes
+        # run at 15 fps, near the live rate.
+        first, stride = (1000, 3) if name == "crew_train" else (2000, 2)
+        return [dict(seed=first + 100 * o + i, roll=float(r), yaw=float(y), pitch=float(p), lighting=light, distractors=dis,
+                     sequence=seq, cameras=["payload_a"], frames_per_step=120, outfit=outfit, stride=stride, remount=True,
+                     tag=f"{outfit}_r{r}_y{y}_p{p}" + ("" if seq is NOMINAL else "_order"))
+                for o, outfit in enumerate(("shirt", "suit")) for i, (r, y, p, light, dis, seq) in enumerate(rows)]
+
     raise SystemExit(f"unknown plan '{name}'")
 
 
@@ -204,7 +257,9 @@ def render_take(spec: dict, out_root: Path, resolution, samples: int,
         frames_per_step=spec["frames_per_step"],
         resolution=resolution,
         samples=samples,
+        outfit=spec.get("outfit", "suit"),
     )
+    stride = spec.get("stride", 1)     # render every Nth frame of the 30 fps motion
     scene = built["scene"]
     meta = built["meta"]
     rig = built["crew"]["rig"]
@@ -219,11 +274,21 @@ def render_take(spec: dict, out_root: Path, resolution, samples: int,
             raise RuntimeError(f"take {spec['index']}: the rendered suit is {error:.3f} m from its skeleton at "
                                f"frame {frame}. The labels would not describe the images.")
 
+    # And the same for the hands: where "held" says a hand is on a box, it is.
+    held = meta["held"][::stride]
+    for offset in range(0, len(held), 5):
+        scene.frame_set(scene.frame_start + offset * stride)
+        error = ASTRO.grip_error(built["crew"], "".join(held[offset]))
+        if error > 0.01:
+            raise RuntimeError(f"take {spec['index']}: a hand labelled as holding a box is {error:.2f} m from it")
+
     take_dir.mkdir(parents=True, exist_ok=True)
     per_camera = {}
 
     for cam_name in spec["cameras"]:
         cam = built["cameras"][cam_name]
+        if spec.get("remount"):
+            remount(cam, cam_name, spec["seed"])
         scene.camera = cam
         cam_dir = take_dir / cam_name
         frame_dir = cam_dir / "frames"
@@ -235,7 +300,7 @@ def render_take(spec: dict, out_root: Path, resolution, samples: int,
         # render loop's timing.
         gt = GT.collect_take(scene, cam, rig, payload, meta["labels"],
                              scene.frame_start, scene.frame_end,
-                             progress_every=0)
+                             progress_every=0, stride=stride)
         np.save(cam_dir / "pose_2d.npy", gt["pose_2d"])
         np.save(cam_dir / "pose_world.npy", gt["pose_world"])
         np.save(cam_dir / "labels.npy", gt["labels"])
@@ -250,7 +315,7 @@ def render_take(spec: dict, out_root: Path, resolution, samples: int,
             # supervising loop in tools/render_dataset_resilient.sh can just
             # relaunch Blender and continue, instead of losing the take.
             done = 0
-            for offset, frame in enumerate(range(scene.frame_start, scene.frame_end + 1)):
+            for offset, frame in enumerate(range(scene.frame_start, scene.frame_end + 1, stride)):
                 target = frame_dir / f"{offset:05d}.png"
                 if target.exists() and target.stat().st_size > 0:
                     done += 1
@@ -260,11 +325,11 @@ def render_take(spec: dict, out_root: Path, resolution, samples: int,
                 bpy.ops.render.render(write_still=True)
                 done += 1
                 if done % 25 == 0:
-                    print(f"  {cam_name} {done}/{meta['n_frames']} "
+                    print(f"  {cam_name} {done}/{len(held)} "
                           f"({time.time() - t0:.0f}s)", flush=True)
 
         per_camera[cam_name] = {
-            "frames": int(meta["n_frames"]),
+            "frames": len(held),
             "pose_2d": "pose_2d.npy",
             "labels": "labels.npy",
             # Fixed mount: one transform describes the whole take. Recorded so
@@ -287,9 +352,14 @@ def render_take(spec: dict, out_root: Path, resolution, samples: int,
         "tag": spec.get("tag", "nominal"),
         "cameras": list(spec["cameras"]),
         "frames_per_step": spec["frames_per_step"],
-        "n_frames": int(meta["n_frames"]),
-        "fps": meta["fps"],
-        "spans": meta["spans"],
+        "n_frames": len(held),
+        "fps": meta["fps"] / stride,
+        "outfit": built["outfit"],
+        "look": built["look"],
+        "held": held,                  # per frame: hands on [red, yellow]
+        # First and last rendered frame of each step, counted from 1.
+        "spans": [{**span, "start_frame": -((1 - span["start_frame"]) // stride) + 1,
+                   "end_frame": (span["end_frame"] - 1) // stride + 1} for span in meta["spans"]],
         "style": meta.get("style"),
         "resolution": list(resolution),
         "samples": samples,
@@ -302,7 +372,7 @@ def render_take(spec: dict, out_root: Path, resolution, samples: int,
     }
     meta_path.write_text(json.dumps(take_meta, indent=2), encoding="utf-8")
     print(f"TAKE {spec['index']:04d} done in {take_meta['elapsed_sec']}s "
-          f"({meta['n_frames']} frames x {len(spec['cameras'])} cam)", flush=True)
+          f"({len(held)} frames x {len(spec['cameras'])} cam)", flush=True)
     return take_meta
 
 
@@ -311,7 +381,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="dataset/blender")
     ap.add_argument("--plan", default="smoke",
-                    choices=["smoke", "orientation", "study", "core", "audit"])
+                    choices=["smoke", "orientation", "study", "core", "audit", "crew_train", "crew_test"])
     ap.add_argument("--width", type=int, default=960)
     ap.add_argument("--height", type=int, default=540)
     ap.add_argument("--samples", type=int, default=16)

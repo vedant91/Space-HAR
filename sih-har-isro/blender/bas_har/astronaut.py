@@ -32,7 +32,7 @@ import math
 from typing import Dict, List, Optional, Tuple
 
 import bpy
-from mathutils import Euler, Matrix, Vector
+from mathutils import Euler, Vector
 
 from . import common as C
 
@@ -68,9 +68,6 @@ BONES: Dict[str, Tuple[Tuple[float, float, float], Tuple[float, float, float], O
     "shin.R":      ((0.100, 0.045, -0.455),   (0.105, 0.010, -0.875),    "thigh.R"),
     "foot.R":      ((0.105, 0.010, -0.875),   (0.105, 0.135, -0.925),    "shin.R"),
 }
-
-# Bones whose orientation IK should not be allowed to spin freely.
-IK_CHAINS = {"hand.L": ("forearm.L", 2), "hand.R": ("forearm.R", 2)}
 
 
 def _seg(a: str) -> Tuple[Vector, Vector]:
@@ -382,23 +379,28 @@ def _add_ik(rig: bpy.types.Object, coll) -> Dict[str, bpy.types.Object]:
         pole.empty_display_type = "SPHERE"
         pole.empty_display_size = 0.04
         C.link(pole, coll)
-        # Behind and outboard of the elbow, so the arm bends the way a human
-        # elbow does rather than inverting through the torso.
-        pole.location = Vector((sx * 0.55, -0.45, 0.30))
+        # Low, behind and outboard, so the arm bends the way a human elbow does.
+        # protocol.py moves it with the hand.
+        pole.location = Vector((sx * 0.55, -0.35, -0.60))
         targets[f"pole.{side}"] = pole
 
         con = rig.pose.bones[f"forearm.{side}"].constraints.new("IK")
         con.target = goal
         con.pole_target = pole
         con.chain_count = 2
-        con.pole_angle = math.radians(-90.0 if sx < 0 else -90.0)
+        # The angle at which the elbow lies exactly towards the pole: from the
+        # upper arm's own X axis to the way the arm is bent at rest.
+        shoulder, elbow = _seg(f"upperarm.{side}")
+        line = (Vector(tail) - shoulder).normalized()
+        bent = (elbow - shoulder) - line * (elbow - shoulder).dot(line)
+        rest = rig.data.bones[f"upperarm.{side}"].matrix_local.to_3x3()
+        con.pole_angle = -math.atan2(-bent.dot(rest.col[2]), bent.dot(rest.col[0]))
 
         # The hand tracks the goal's own rotation, so a step can specify wrist
         # orientation (examining a box requires rotating it, not just holding
-        # it at a point).
+        # it at a point). Fully: a hand 85% turned does not lie flat on the box.
         copy_rot = rig.pose.bones[f"hand.{side}"].constraints.new("COPY_ROTATION")
         copy_rot.target = goal
-        copy_rot.influence = 0.85
     return targets
 
 
@@ -454,12 +456,14 @@ def apply_neutral_body_posture(rig: bpy.types.Object,
 
 
 def build_astronaut(mats: Dict, coll,
-                    location=(0.0, -0.50, 1.00),
+                    location=(0.0, -0.66, 1.00),
                     body_roll_deg: float = 0.0,
                     facing_deg: float = 0.0,
                     body_pitch_deg: float = 0.0,
                     rng=None,
-                    leg_tuck: float = 1.0) -> Dict:
+                    leg_tuck: float = 1.0,
+                    outfit: str = "suit",
+                    look: Optional[Dict] = None) -> Dict:
     """Build the rigged crew member and place them in the module.
 
     body_roll_deg rolls the whole body about the rack normal (+Y). This is
@@ -468,14 +472,25 @@ def build_astronaut(mats: Dict, coll,
     survive both. It is the single most important dataset axis for this
     problem statement, so it is a first-class argument rather than something
     a caller has to construct by hand.
+
+    `outfit` is the surface on the skeleton: "suit" (pressure suit) or
+    "shirt" (station clothes, crew.py, varied by `look`).
     """
+    if outfit not in ("suit", "shirt"):
+        raise ValueError(f"unknown outfit {outfit!r}")
     rig = _build_armature(coll)
+    # Face landmarks sit on the helmet's surface; a bare head is smaller.
+    rig["face_scale"] = 1.0 if outfit == "suit" else 0.78
 
-    segments: List[Tuple[bpy.types.Object, str]] = []
-    segments += _build_torso(mats, coll)
-    segments += _build_head(mats, coll)
+    segments: List[Tuple[bpy.types.Object, Optional[str]]] = []
+    if outfit == "shirt":
+        from . import crew
+        segments = crew.build_segments(look, coll)
+    else:
+        segments += _build_torso(mats, coll)
+        segments += _build_head(mats, coll)
 
-    for side in ("L", "R"):
+    for side in ("L", "R") if outfit == "suit" else ():
         segments += _limb_segment(f"upperarm.{side}", f"upperarm.{side}",
                                   0.072, 0.058, mats, coll, rings=3, ring_at_head=True)
         segments += _limb_segment(f"forearm.{side}", f"forearm.{side}",
@@ -490,6 +505,8 @@ def build_astronaut(mats: Dict, coll,
     # Bake modifiers and stamp a single full-weight vertex group per segment
     # *before* joining, so the join carries the groups through.
     for obj, bone in segments:
+        if bone is None:      # already baked and weighted (crew.py)
+            continue
         C.apply_all(obj)
         group = obj.vertex_groups.new(name=bone)
         group.add(range(len(obj.data.vertices)), 1.0, "REPLACE")
@@ -535,8 +552,7 @@ def build_astronaut(mats: Dict, coll,
     root.location = Vector(location) + work_pivot - root_rot.to_matrix() @ work_pivot
     bpy.context.view_layer.update()
 
-    # The hand IK goals are deliberately re-parented out to world space, while
-    # the pole targets stay on the root.
+    # The IK goals and poles are deliberately re-parented out to world space.
     #
     # A crew member working a rack is anchored by their hands (or a foot
     # restraint) and their torso drifts around that anchor - not the other way
@@ -545,13 +561,24 @@ def build_astronaut(mats: Dict, coll,
     # obvious way CG microgravity looks fake. Unparented goals give the
     # opposite, correct behaviour: the hands hold station on the hardware and
     # the arms visibly compensate as the body floats.
-    for key, obj in targets.items():
-        if key.startswith("hand."):
-            world = obj.matrix_world.copy()
-            obj.parent = None
-            obj.matrix_world = world
+    for obj in targets.values():
+        world = obj.matrix_world.copy()
+        obj.parent = None
+        obj.matrix_world = world
 
     return {"root": root, "rig": rig, "body": body, "ik": targets, "bones": BONES}
+
+
+def grip_error(crew: Dict, held) -> float:
+    """How far (m) the wrists of the hands named in `held` ("L", "R", "LR") are
+    from where the motion put them, at the current frame. The arm can be too
+    short for a reach in some attitudes; a box carried by a hand that did not
+    arrive is a floating box with a "held" label."""
+    rig, worst = crew["rig"], 0.0
+    for side in held:
+        wrist = rig.matrix_world @ rig.pose.bones[f"hand.{side}"].head
+        worst = max(worst, (wrist - crew["ik"][f"hand.{side}"].matrix_world.translation).length)
+    return worst
 
 
 def skin_error(crew: Dict, bones=("hand.L", "hand.R", "forearm.L", "forearm.R", "head")) -> float:
@@ -570,7 +597,9 @@ def skin_error(crew: Dict, bones=("hand.L", "hand.R", "forearm.L", "forearm.R", 
         return float("inf")
     mesh, worst = shown.to_mesh(), 0.0
     for bone in bones:
-        ids = [v.index for v in body.data.vertices if any(g.group == index[bone] for g in v.groups)]
+        ids = [v.index for v in body.data.vertices if any(g.group == index[bone] and g.weight > 0.999 for g in v.groups)]
+        if not ids:
+            return float("inf")
         follow = posed.matrix_world @ posed.pose.bones[bone].matrix @ rig.data.bones[bone].matrix_local.inverted()
         for i in ids[::max(len(ids) // 20, 1)]:
             worst = max(worst, (shown.matrix_world @ mesh.vertices[i].co - follow @ body.data.vertices[i].co).length)

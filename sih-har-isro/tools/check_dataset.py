@@ -20,7 +20,7 @@ import numpy as np
 
 WRISTS = (15, 16)            # MediaPipe landmark indices
 TORSO = (11, 12, 23, 24)     # shoulders + hips
-MAX_WRIST_STEP_M = 0.04      # fastest real reach here is ~0.02 m/frame
+MAX_WRIST_SPEED = 1.2        # m/s, at any frame rate; the fastest reach here is ~0.9
 MIN_TORSO_IN_FRAME = 0.5
 
 
@@ -58,7 +58,7 @@ def check(root: Path, holdout):
                               f"!= sequence {sorted(set(meta['sequence']))}")
 
             step = np.linalg.norm(np.diff(world[:, WRISTS, :], axis=0), axis=-1).max()
-            if step > MAX_WRIST_STEP_M:
+            if step * float(meta["fps"]) > MAX_WRIST_SPEED:
                 f = int(np.argmax(np.linalg.norm(np.diff(world[:, WRISTS, :], axis=0), axis=-1).max(axis=1)))
                 errors.append(f"{name}: wrist jumps {step:.3f} m in one frame "
                               f"at frame {f} (label {labels[f]} -> {labels[f + 1]})")

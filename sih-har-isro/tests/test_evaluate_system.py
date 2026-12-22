@@ -29,9 +29,41 @@ def test_ranges_resample_takes_not_frames():
 
 def test_object_counts_separate_missed_false_and_hidden():
     from types import SimpleNamespace as D
-    truth = {o: {"boxes": np.array([[0.1, 0.1, 0.2, 0.2]] * 3)} for o in es.ec.OBJECTS}
+    truth = {o: {"boxes": np.array([[0.1, 0.1, 0.2, 0.2]] * 4)} for o in es.ec.OBJECTS}
     on, off = (10, 10, 20, 20), (60, 60, 70, 70)
-    dets = [[D(label="red_box", bbox=on)], [D(label="red_box", bbox=off)], [D(label="red_box", bbox=on)]]
-    visible = [{"red_box": True, "yellow_box": False}, {"red_box": True, "yellow_box": False}, {"red_box": False, "yellow_box": False}]
-    got = es.objects(dets, (100, 100), truth, visible)
-    assert got == {"object_recall": (1, 2), "object_precision": (1, 2)}   # a correct box on a mostly hidden object is neither
+    dets = [[D(label="red_box", bbox=b)] for b in (on, off, on, on)]
+    def seen(share):
+        return {"visible": share >= 0.15, "visible_fraction": share}
+    payload = [{"red_box": seen(share), "yellow_box": seen(0.1)} for share in (1.0, 1.0, 0.1, 0.0)]
+    got = es.objects(dets, (100, 100), truth, payload)
+    assert got == {"object_recall": (1, 2),        # found, then missed
+                   "object_precision": (1, 3),     # the sliver counts as neither; the box nobody could see is wrong
+                   "object_hidden": (1, 1)}
+
+
+def test_a_wrong_order_take_counts_every_step_confirmed_before_it_began(monkeypatch):
+    """Yellow first: when step 3 is confirmed during step 6, it is false, though 3 < 6."""
+    import build_sequences
+    import evaluate_real
+    from types import SimpleNamespace as D
+
+    import pipeline.features
+    import pipeline.state_machine
+    labels = np.repeat([1, 2, 6, 3], 10)
+
+    class Machine:
+        def feed_prediction(self, step, confidence):
+            if step:
+                self.on_step_completed(D(step_id=step))
+
+        def get_status_summary(self):
+            return {"experiment_complete": True}
+    said = iter([1, 0, 0, 3])
+    monkeypatch.setattr(evaluate_real, "LSTMRunner", lambda path: D(
+        contract={"rack_normalized": True, "feature_layout": "x", "sample_every": 3}, predict=lambda x: (next(said), 1.0)))
+    monkeypatch.setattr(build_sequences, "take_features", lambda poses, *a: poses)
+    monkeypatch.setattr(pipeline.features, "windows", lambda f, y, **k: [] if y is not None else [(np.zeros(27), None)] * 4)   # ends on frames 26-29
+    monkeypatch.setattr(pipeline.state_machine, "ExperimentStateMachine", Machine)
+    got = es.activity(np.zeros((40, 1)), None, None, labels, 10.0)
+    assert got["procedure_false"] == (1, 2)
+    assert got["procedure_complete"] == (0, 0)     # not an eight-step procedure: it is not scored as one

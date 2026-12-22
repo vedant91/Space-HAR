@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import random
 import sys
 from pathlib import Path
@@ -25,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bas_har import astronaut as A          # noqa: E402
 from bas_har import common as C             # noqa: E402
 from bas_har import materials as M          # noqa: E402
+from bas_har import crew as CREW            # noqa: E402
 from bas_har import module as MOD           # noqa: E402
 from bas_har import protocol as P           # noqa: E402
 from bas_har import render as R             # noqa: E402
@@ -36,12 +36,13 @@ def build(seed: int = 3,
           body_pitch_deg: float = 0.0,
           lighting: str = "nominal",
           distractors: str = "moderate",
-          crew_offset=(0.0, -0.50, 1.00),
+          crew_offset=(0.0, -0.66, 1.00),   # far enough back that the hands work in front of the shoulders
           sequence=None,
           frames_per_step: int = 72,
           resolution=(1280, 720),
           samples: int = 48,
-          animate: bool = True) -> dict:
+          animate: bool = True,
+          outfit: str = "suit") -> dict:
     """Construct the full scene. Returns the handles other scripts need."""
     C.reset_scene()
     rng = random.Random(seed)
@@ -51,10 +52,12 @@ def build(seed: int = 3,
 
     module_parts = MOD.build_module(mats, coll, rng)
     payload = MOD.build_payload(mats, coll)
+    look = CREW.appearance(seed) if outfit == "shirt" else None
     crew = A.build_astronaut(mats, coll, location=crew_offset,
                              body_roll_deg=body_roll_deg,
                              facing_deg=facing_deg,
-                             body_pitch_deg=body_pitch_deg, rng=rng)
+                             body_pitch_deg=body_pitch_deg, rng=rng,
+                             outfit=outfit, look=look)
     lights = MOD.build_lighting(mats, coll, rng, lighting)
     cameras = R.build_camera_rig(coll)
 
@@ -78,6 +81,8 @@ def build(seed: int = 3,
         "cameras": cameras,
         "meta": meta,
         "seed": seed,
+        "outfit": outfit,
+        "look": look,
         "body_roll_deg": body_roll_deg,
         "lighting": lighting,
         "distractors": distractors,
