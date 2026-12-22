@@ -1,10 +1,10 @@
 """Fine-tune the payload detector on independently seeded, visibility-labelled takes."""
 import argparse
+import json
 from pathlib import Path
 import sys
 
 import torch
-import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -24,7 +24,7 @@ def list_depth_takes(root, work):
         listing.write_text("".join(f"{p.resolve()}\n" for p in files))
         config[split] = str(listing.resolve())
     data = work / "data.yaml"
-    data.write_text(yaml.safe_dump(config))
+    data.write_text(json.dumps(config))      # JSON is YAML
     return data
 
 

@@ -118,3 +118,18 @@ def test_missing_render_frame_does_not_shift_box_annotations(tmp_path):
     cv2.imwrite(str(frame), np.zeros((10, 10, 3), dtype=np.uint8))
     assert write_labels_for_take(tmp_path) == (1, [frame])
     assert frame.with_suffix(".txt").read_text().split()[0] == "1"
+
+
+def test_payload_training_starts_without_the_yaml_package(tmp_path):
+    """The script imported yaml, which the project does not install, so it could not start."""
+    import json
+    from train.train_twin_boxes import list_depth_takes
+
+    for split in ("train", "val"):
+        take = tmp_path / split / "take_0"
+        take.mkdir(parents=True)
+        (take / "0.png").touch()
+        (take / "0.txt").touch()
+    config = json.loads(list_depth_takes(tmp_path, tmp_path).read_text())
+    assert config["names"] == ["red_box", "yellow_box", "main_box"]
+    assert open(config["val"]).read().split() == [str((tmp_path / "val/take_0/0.png").resolve())]
