@@ -1404,6 +1404,20 @@ class HARPipeline:
     # ── Main Loop ─────────────────────────────────────────────────────────────
 
     def run(self):
+        """The live loop. Broken off by an error or Ctrl-C, it still closes the recording
+        (unreadable otherwise) and tells the window, which would go on looking alive."""
+        try:
+            self._loop()
+        except BaseException as e:
+            try:
+                self.close()
+            finally:
+                if self.gui_queue:
+                    self.gui_queue.put(("stopped", repr(e)), timeout=5)
+            self.exp_logger.log_alert(f"Monitoring stopped: {e!r}")
+            raise
+
+    def _loop(self):
         cap = cv2.VideoCapture(self.source)
         if not cap.isOpened():
             # run() executes in a background daemon thread (main.py starts it

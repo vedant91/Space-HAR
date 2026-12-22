@@ -10,6 +10,7 @@ Consumes the gui_queue events emitted by pipeline.har_pipeline.HARPipeline:
   ("step_recovered", step_id)
   ("experiment_complete", summary)
   ("uncertain", {"expected_step_id", "lstm_step", "lstm_confidence", "cnn_step", "cnn_confidence"})
+  ("stopped", error)              - the live loop broke off; nothing follows
 
 Renders live video, a step checklist colored by status, current/next step,
 elapsed time, and a transient alert banner for skip/out-of-sequence/recovery
@@ -25,6 +26,7 @@ from __future__ import annotations
 
 import logging
 import queue
+import signal
 import sys
 from pathlib import Path
 
@@ -87,6 +89,7 @@ class Dashboard(QMainWindow):
         self.confirm.clicked.connect(self._confirm_manual)
         self.current_label.setWordWrap(True)
         self.next_label.setWordWrap(True)
+        self.alert_label.setWordWrap(True)
         self.step_list.setWordWrap(True)
         self.step_names = {step["id"]: step["name"] for step in steps}
         self.step_numbers = {step["id"]: step.get("number", step["id"]) for step in steps}
@@ -165,6 +168,8 @@ class Dashboard(QMainWindow):
                     self._show_alert(f"⚠ Out of sequence — expected step {self._number_of(payload)}", "#a83232")
                 elif kind == "step_recovered":
                     self._show_alert(f"Step {self._number_of(payload)} recovered", "#1f8a3b")
+                elif kind == "stopped":
+                    self._on_stopped(payload)
                 elif kind == "experiment_complete":
                     self._show_alert("Experiment complete", "#1f8a3b")
                 elif kind == "uncertain":
@@ -229,6 +234,12 @@ class Dashboard(QMainWindow):
             stream_text = "Network stream: disabled"
         self.footer_label.setText(f"{rec_text}   |   {stream_text}")
 
+    def _on_stopped(self, error: str):
+        """The live loop ended with an error: nothing here is current any more."""
+        self.confirm.setEnabled(False)
+        self.footer_label.setText("Local recording: closed   |   Network stream: closed")
+        self._show_alert(f"⚠ MONITORING STOPPED. Close this window and start again.\n{error}", "#a83232", sticky=True)
+
     def _recolor_steps(self, status_by_id: dict):
         for step_id, item in self.step_items.items():
             status = status_by_id.get(step_id, "PENDING")
@@ -267,4 +278,7 @@ def launch_qt_dashboard(gui_queue: "queue.Queue", on_close=None,
     if on_close:
         window.set_on_close(on_close)
     window.show()
+    # Ctrl-C raised inside a Qt callback aborts the process and the recording is never closed.
+    previous = signal.signal(signal.SIGINT, lambda *_: window.close())
     app.exec()
+    signal.signal(signal.SIGINT, previous)
