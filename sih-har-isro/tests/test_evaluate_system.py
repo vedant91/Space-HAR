@@ -1,5 +1,8 @@
 """tools/evaluate_system.py: the arithmetic a claim would rest on."""
+import json
+
 import numpy as np
+import pytest
 
 from tests.conftest import import_tool
 
@@ -67,3 +70,29 @@ def test_a_wrong_order_take_counts_every_step_confirmed_before_it_began(monkeypa
     got = es.activity(np.zeros((40, 1)), None, None, labels, 10.0)
     assert got["procedure_false"] == (1, 2)
     assert got["procedure_complete"] == (0, 0)     # not an eight-step procedure: it is not scored as one
+
+
+@pytest.mark.parametrize("placed, confirmed, false", [(3.5, False, True), (4.2, False, False), (5.2, True, False)],
+                         ids=["still_held", "let_go_but_the_hand_is_still_at_it", "seen"])
+def test_a_place_is_scored_against_the_recorded_grip(tmp_path, monkeypatch, placed, confirmed, false):
+    """The box lies still from 3 s on, a hand holds it until 4 s and leaves it
+    at 5 s. A place at 4.2 s is true, but nothing could have shown it."""
+    ec = es.ec
+    n, cam = 80, tmp_path / "take_0000" / "cam"
+    cam.mkdir(parents=True)
+    x = np.interp(np.arange(n) / 10, (1.0, 3.0), (300, 900))
+    boxes = [{"red_box": {"bbox": [v, 360, v + 80, 440], "visible": True},
+              "yellow_box": {"bbox": [v, 560, v + 80, 640], "visible": True}} for v in x]
+    pose = np.zeros((n, 33, 4), np.float32)
+    pose[:, 13:23] = [0.05, 0.05, 0, 1]
+    pose[10:50, 13:23:2, 0], pose[10:50, 13:23:2, 1] = (x[10:50, None] + 40) / 1280, 400 / 720
+    np.save(cam / "pose_2d.npy", pose.reshape(n, -1))
+    np.save(cam / "labels.npy", np.ones(n, int))
+    (cam / "payload.json").write_text(json.dumps(boxes))
+    (cam.parent / "meta.json").write_text(json.dumps({"cameras": ["cam"], "resolution": [1280, 720], "fps": 10,
+                                                      "held": [["L" if 10 <= i < 40 else "", ""] for i in range(n)]}))
+    import build_sequences
+    monkeypatch.setattr(build_sequences, "_frame_inputs", lambda *a, **k: (pose.reshape(n, -1), [[]] * n, (1280, 720), {"detect_rate": 1.0}))
+    monkeypatch.setattr(ec, "run", lambda *a, **k: {"pick": 1.2, "move": 1.5, "place": placed})
+    red = ec.evaluate_take(cam.parent)["red_box"]
+    assert (red["let_go_s"], red["place_ok"], red["early_place"]) == (4.0, confirmed, false)

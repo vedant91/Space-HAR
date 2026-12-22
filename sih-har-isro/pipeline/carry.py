@@ -13,13 +13,15 @@ named object instead, from measurements any procedure shares:
              source region and moved away from there with a hand on it
     move     the object travelled MOVE_SIZES object sizes while associated with
              a hand, and a hand is on it in the frame that completes it
-    place    the hand last touched it inside the target region, was then SEEN
-             clear of it, and the object rests there for REST_S
+    place    the last touch was inside the target region, every hand that was
+             on or near it was then SEEN clear of it, and the object rests
+             there for REST_S
 
-A hand the tracker lost is unknown, never "not touching". Released objects keep
-travelling in microgravity, so displacement alone proves nothing: travel counts
-only while a hand is associated with the object, and a place needs an observed
-release. When the evidence never comes, the step stays unconfirmed.
+A hand the tracker lost is unknown, never "not touching", also while the other
+hand is in plain view. Released objects keep travelling in microgravity, so
+displacement alone proves nothing: travel counts only while a hand is
+associated with the object, and a place needs an observed release. When the
+evidence never comes, the step stays unconfirmed.
 
 Which hand, which object and which regions are parameters. A missing or
 ambiguous observation never advances a phase. Coordinates are normalised image
@@ -46,10 +48,10 @@ HAND_LANDMARKS = tuple(range(13, 23))
 WRISTS = (15, 16)
 CONTACT_MARGIN = 0.5    # object sizes added around the box for "touching"
 CONTACT_MEMORY_S = 0.55  # a hand occluded by the object it holds still holds it
-CLEAR_VISIBILITY = 0.5  # a wrist this visible, with no arm point near the object, was seen clear of it
+CLEAR_VISIBILITY = 0.5  # a wrist this visible, with no point of its arm near the object, is seen clear of it
 CLEAR_MARGIN = 1.0      # "near" for a release: wider than contact, because a hand holding an object still
                         # can project just outside the contact zone and would read as let go
-CLEAR_FRAMES = 3        # frames that must show it since the last touch: one frame is wrong too often
+CLEAR_S = 0.18          # seen clear this long without a break, at any frame rate: one frame is wrong too often
 SETTLE_S = 5.0          # an event may wait this long for the place before it to finish verifying
 PICK_SIZES = 0.15       # displacement from rest, while touched, that counts as picked
 LEAVE_SIZES = 0.5       # displacement from where it was put down that counts as gone again
@@ -106,10 +108,12 @@ def hand_points(pose: Optional[np.ndarray]) -> np.ndarray:
     return np.column_stack([lm[:, :2], lm[:, 3], HAND_LANDMARKS]).astype(np.float32)
 
 
-def hand_near(hands: np.ndarray, box, margin: float) -> bool:
-    """Any hand point inside `box` grown by `margin` on every side."""
+def hand_near(hands: np.ndarray, box, margin: float) -> set:
+    """The hands (1 left, 0 right: left landmarks are odd) with a point inside
+    `box` grown by `margin` on every side. Empty: none."""
     x, y = hands[:, 0], hands[:, 1]
-    return bool(np.any((x >= box[0] - margin) & (x <= box[2] + margin) & (y >= box[1] - margin) & (y <= box[3] + margin)))
+    inside = (x >= box[0] - margin) & (x <= box[2] + margin) & (y >= box[1] - margin) & (y <= box[3] + margin)
+    return set((hands[inside, 3] % 2).tolist())
 
 
 class CarryVerifier:
@@ -140,7 +144,7 @@ class CarryVerifier:
     def _forget_hand(self) -> None:
         self._touch_t = None          # last frame with a hand on the object
         self._touch_pos = None        # where the object was in that frame
-        self._clear = 0               # frames since then that showed the hand clear of it
+        self._holding = {}            # hands that may still hold it: since when each is seen clear, None while not
 
     @property
     def settling(self) -> bool:
@@ -206,6 +210,7 @@ class CarryVerifier:
             self._sighted = t
         box = self._track(t, detections)
         if box is None:
+            self._holding = dict.fromkeys(self._holding)      # nor was any hand seen clear of it
             return []
         if self._pos is None:         # a fresh lock
             self._out_box = np.array(box, dtype=np.float32) if hidden and self.source is not None else None
@@ -215,16 +220,22 @@ class CarryVerifier:
         self._size = size if self._size is None else 0.8 * self._size + 0.2 * size
         self._pos, self._seen, self._box = pos, t, np.array(box, dtype=np.float32)
 
-        touching = hand_near(hands, box, CONTACT_MARGIN * self._size)
+        touching, near = (hand_near(hands, box, margin * self._size) for margin in (CONTACT_MARGIN, CLEAR_MARGIN))
         if touching:
-            if self._touch_t is None or t - self._touch_t > CONTACT_MEMORY_S or self._clear >= CLEAR_FRAMES:
+            if not self._holding or self._carry_box is None or t - self._touch_t > CONTACT_MEMORY_S:
                 self._carry_box = self._box       # a new association: earlier travel was not carried
-            self._touch_t, self._touch_pos, self._clear = t, pos, 0
-        elif hand_near(hands, box, CLEAR_MARGIN * self._size):
-            self._clear = 0
-        elif np.any(np.isin(hands[:, 3], WRISTS) & (hands[:, 2] >= CLEAR_VISIBILITY)):
-            self._clear += 1
-        released = self._touch_t is not None and self._clear >= CLEAR_FRAMES
+            self._touch_t, self._touch_pos = t, pos
+        if self._touch_t is not None:
+            # Any hand on or near it may be the one that holds it, until that same hand is seen clear:
+            # the other one in plain view says nothing about it.
+            wrists = hands[np.isin(hands[:, 3], WRISTS) & (hands[:, 2] >= CLEAR_VISIBILITY), 3]
+            clear = set((wrists % 2).tolist()) - near
+            for hand in near | self._holding.keys():
+                since = self._holding.get(hand)
+                if hand not in clear or since is None:
+                    self._holding[hand] = t if hand in clear else None
+                elif t - since >= CLEAR_S:
+                    del self._holding[hand]
 
         self._window.append((t, pos))
         while t - self._window[0][0] > REST_S:
@@ -243,16 +254,19 @@ class CarryVerifier:
                 self._down_box = None    # an object passing in front shifts the detection by less than this
         if phase == 0:
             # Once touched, still is not enough: a hand the tracker lost may be holding it.
-            if still and (self._touch_t is None or released):
+            if still and not self._holding:
                 self._rest_box, self._out_box = self._box, None
             elif touching and self._rest_box is not None and _shift(self._box, self._rest_box) >= PICK_SIZES * self._size:
                 self._carry_box, name = self._rest_box, "pick"
             elif touching and self._out_box is not None and self._outward() >= LEAVE_SIZES * self._size:
                 self._carry_box, name = self._out_box, "pick"
+            elif still and not touching and any(b is not None and _shift(self._box, b) >= PICK_SIZES * self._size
+                                                for b in (self._rest_box, self._out_box)):
+                self._rest_box = self._out_box = None    # it came to rest elsewhere, no hand was seen taking it there
         elif phase == 1:
             if touching and _shift(self._box, self._carry_box) >= MOVE_SIZES * self._size:
                 name = "move"
-        elif still and in_target and released and t - self._touch_t >= REST_S * 0.9:
+        elif still and in_target and not self._holding and t - self._touch_t >= REST_S * 0.9:
             name = "place"
         if name is None:
             return []

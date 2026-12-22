@@ -245,6 +245,51 @@ def test_a_place_needs_an_observed_release():
     assert tray_run(REST, carried, carry_to([0.75] * 30, None, 4.5), carry_to([0.75] * 5, AWAY, 7.5)) == ["pick", "move", "place"]
 
 
+def test_the_other_hand_seen_away_is_not_a_release():
+    """The hand that carried the box is lost behind it while the free hand is in
+    plain view. Only the wrist that touched the box can show that it let go."""
+    from pipeline.carry import CarryVerifier, Region
+
+    def frames(xs, left, t0):                 # rows: x, y, visibility, landmark (15 left wrist, 16 right wrist)
+        return [(t0 + i * 0.1, [("box", (x - .03, .52, x + .03, .58))],
+                 np.array([[*(left or (x, .55, 1.0)), 15], [.9, .1, 1.0, 16]], np.float32)) for i, x in enumerate(xs)]
+
+    v = CarryVerifier("box", Region("tray", (0.6, 0.4, 0.9, 0.7)))
+    for args in frames([.25] * 15, (.5, .9, 1.0), 0.0) + frames(np.linspace(.25, .75, 30), None, 1.5):
+        v.update(*args)
+    for args in frames([.75] * 30, (.45, .30, .05), 4.5):        # still held: the tracker only guesses that hand
+        assert v.update(*args) == []
+    shown = [e for args in frames([.75] * 5, (.45, .30, 1.0), 7.5) for e in v.update(*args)]
+    assert [e for e, _ in v.events] == ["pick", "move", "place"] and shown == ["place"]
+
+
+@pytest.mark.parametrize("fps, wrong", [
+    (30, lambda t: 5.0 <= t < 5.14),                                          # 0.14 s in one go: 5 frames
+    (10, lambda t: any(abs(t - at) < 0.05 for at in (5.0, 6.0, 7.0))),        # three single frames, a second apart
+], ids=["short_error_at_30_fps", "single_frames_do_not_add_up"])
+def test_a_wrist_briefly_seen_in_the_wrong_place_is_not_a_release(fps, wrong):
+    """The hand holds the box still in the tray, lost to the tracker except
+    for moments in which it is reported in plain view somewhere else."""
+    from pipeline.carry import CarryVerifier, Region
+    v = CarryVerifier("box", Region("tray", (0.6, 0.4, 0.9, 0.7)))
+    for i in range(int(8.5 * fps)):
+        t = i / fps
+        x = float(np.interp(t, (1.5, 4.5), (0.25, 0.75)))
+        hand = ([.05, .05, 1.0, 16] if t < 1.5 else [x, .55, 1.0, 16] if t < 4.5
+                else [.45, .30, 1.0, 16] if wrong(t) else [.45, .30, .1, 16])
+        v.update(t, [("box", (x - .03, .52, x + .03, .58))], np.array([hand], np.float32))
+    assert [e for e, _ in v.events] == ["pick", "move"]
+
+
+def test_a_box_that_settled_elsewhere_by_itself_was_not_picked():
+    """A lost hand may hold the box, so its new resting place is not known to
+    be one. The old one must go too, or the next touch reads as pick and move."""
+    from pipeline.carry import CarryVerifier, Region
+    v = CarryVerifier("box", Region("tray", (0.6, 0.4, 0.9, 0.7)))
+    alone = carry_to([0.25], "on", 1.5) + carry_to(np.linspace(0.25, 0.75, 20), None, 1.6) + carry_to([0.75] * 20, None, 3.6)
+    assert run_carry(v, REST + alone + carry_to([0.75] * 5, "on", 5.6) + carry_to([0.75] * 20, AWAY, 6.1)) == []
+
+
 def test_drifting_into_the_region_after_release_is_not_a_place():
     out = carry_to(np.linspace(0.25, 0.45, 15), "on", 1.5)                                            # let go outside the tray
     assert tray_run(REST, out, carry_to(np.linspace(0.45, 0.75, 20), AWAY, 3.0), carry_to([0.75] * 20, AWAY, 5.0)) == ["pick", "move"]
@@ -301,6 +346,17 @@ def test_a_box_held_still_with_the_hand_lost_is_not_at_rest():
     assert run_carry(v, held) == []
     down = carry_to([0.45] * 15, AWAY, 5.0) + carry_to(np.linspace(0.45, 0.55, 8), "on", 6.5)         # really put down
     assert run_carry(v, down)[0] == "pick"
+
+
+def test_a_move_asked_for_again_counts_from_there_with_the_hand_still_on_it():
+    """The crew carries on without waiting for a check between pick and move:
+    the early move is discarded while the box is still in the hand."""
+    from pipeline.carry import CarryVerifier, Region
+    v = CarryVerifier("box", Region("tray", (0.6, 0.4, 0.9, 0.7)))
+    assert run_carry(v, REST + carry_to(np.linspace(0.25, 0.45, 15), "on", 1.5)) == ["pick", "move"]
+    v.rearm("move")
+    assert run_carry(v, carry_to([0.45] * 3, "on", 3.0)) == ["pick"]           # what came before does not count
+    assert run_carry(v, carry_to(np.linspace(0.45, 0.75, 15), "on", 3.3)) == ["pick", "move"]
 
 
 @pytest.mark.parametrize("released", [True, False], ids=["place_then_confirmed", "place_never_confirmed"])

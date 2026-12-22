@@ -8,9 +8,13 @@ box's true position per frame, so the true pick time (first movement) and
 place time (last movement) are known. It also records whether the camera could
 see it: a box that starts inside a closed container cannot be seen being picked
 until it comes out, so the pick's clock runs from then, and a place where the
-box is out of view afterwards is not scored. Perception is the live one: frames
-go through tools/build_sequences' cached pass (detector + MediaPipe), the
-verifier sees only detections and hand points.
+box is out of view afterwards is not scored. A place reported while the box
+still moves or a hand still holds it (the render records the grip) is a false
+confirmation. One reported after that, but before the true hands are clear of
+the box, is true by luck: it rests on a hand seen in the wrong place, and it
+counts as neither false nor confirmed. Perception is the live one: frames go
+through tools/build_sequences' cached pass (detector + MediaPipe), the verifier
+sees only detections and hand points.
 
 Regions are what an operator would draw: the box's resting place at the start
 (source) and at the end (target), each grown by one box size. The truth is
@@ -43,11 +47,11 @@ sys.path.insert(0, str(REPO))
 sys.path.insert(1, str(REPO / "tools"))
 
 from pipeline.carry import _iou as overlap  # noqa: E402
-from pipeline.carry import CLEAR_FRAMES, CLEAR_MARGIN, REST_S, CarryVerifier, Region, hand_near, hand_points  # noqa: E402
+from pipeline.carry import CLEAR_MARGIN, CLEAR_S, REST_S, CarryVerifier, Region, hand_near, hand_points  # noqa: E402
 
 OBJECTS = ("red_box", "yellow_box")
 PICK_WINDOW = (-0.5, 1.5)          # seconds: from the first true movement, to this long after it can be seen
-PLACE_WINDOW = (0.0, REST_S + 1.5)  # seconds: from the last true movement, to this long after the release shows
+PLACE_WINDOW = (-0.5, REST_S + 1.5)  # seconds: around the moment the release can be seen
 
 
 def truth(cam_dir: Path, resolution) -> dict:
@@ -64,17 +68,17 @@ def truth(cam_dir: Path, resolution) -> dict:
     return out
 
 
-def release_frame(cam_dir: Path, boxes, last: int):
-    """First frame after the last movement from which the TRUE hand is clear of
-    the true box, or None. A glove can hover over an object it has let go, and
-    no camera can see that release earlier; the place clock starts here."""
+def release_frame(cam_dir: Path, boxes, let_go: int, fps: float):
+    """First frame, once nobody holds the box, from which the TRUE hands are
+    clear of the true box, or None. A glove can hover over an object it has let
+    go, and no camera can see that release earlier; the place clock starts here."""
     truth_pose = np.load(cam_dir / "pose_2d.npy")
     run_length = 0
-    for i in range(last, min(len(truth_pose), len(boxes))):
+    for i in range(let_go, min(len(truth_pose), len(boxes))):
         box = boxes[i]
         near = hand_near(hand_points(truth_pose[i]), box, CLEAR_MARGIN * max(box[2] - box[0], box[3] - box[1]))
         run_length = 0 if near else run_length + 1
-        if run_length >= CLEAR_FRAMES:
+        if (run_length - 1) / fps >= CLEAR_S:
             return i
     return None
 
@@ -135,11 +139,14 @@ def evaluate_take(take_dir: Path) -> dict:
         decoy_valid = not decoy_region.contains(end)
         decoy = run(CarryVerifier(name, decoy_region, source), poses, dets, wh, fps) if decoy_valid else {}
         t_first, t_last = g["first"] / fps, g["last"] / fps
-        shown = release_frame(cam_dir, g["boxes"], g["last"])
+        # Renders before 22 December 2026 do not record the grip: then the last movement has to do.
+        let_go = max([g["last"], *(i + 1 for i, held in enumerate(meta.get("held", ())) if held[OBJECTS.index(name)])])
+        shown = release_frame(cam_dir, g["boxes"], let_go, fps)
         observable = shown is not None and g["seen"][shown:len(poses)].sum() / fps >= REST_S + 0.5
         up = next((i / fps for i in range(g["first"], len(poses)) if g["seen"][i]), None)   # the pick can be seen from here
         back = run(CarryVerifier(name, target, source), poses[::-1], dets[::-1], wh, fps)
         pick, place = events.get("pick"), events.get("place")
+        early_place = place is not None and place < let_go / fps
         row[name] = {
             "true_pick_s": round(t_first, 2), "true_place_s": round(t_last, 2), "events": events,
             "pick_shown_s": None if up is None else round(up, 2),
@@ -147,10 +154,11 @@ def evaluate_take(take_dir: Path) -> dict:
             "early_pick": pick is not None and pick < t_first + PICK_WINDOW[0],
             "pick_latency_s": None if pick is None else round(pick - t_first, 2),
             "move_ok": "move" in events,
+            "let_go_s": round(let_go / fps, 2),
             "release_shown_s": None if shown is None else round(shown / fps, 2),
-            "place_ok": (place is not None and place - t_last >= PLACE_WINDOW[0]
-                         and place - shown / fps <= PLACE_WINDOW[1]) if observable else None,
-            "early_place": place is not None and place < t_last,
+            "place_ok": (place is not None and not early_place
+                         and PLACE_WINDOW[0] <= place - shown / fps <= PLACE_WINDOW[1]) if observable else None,
+            "early_place": early_place,
             "false_place": ("place" in decoy) if decoy_valid else None,
             "put_back": None if source.contains(end) else bool(back),
             **{k: None if v is None else bool(v)

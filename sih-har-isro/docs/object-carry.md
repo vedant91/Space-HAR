@@ -4,10 +4,12 @@
 > `join()` dropped the vertex groups that tie the suit to its skeleton, from the first
 > Blender commit (`fbfd5e54`) until this date. The rendered astronaut stood rigid with
 > its arms hanging while the boxes floated by themselves, and the labels described the
-> reaching skeleton nobody could see. Every render-based number on this page was
-> measured on such images, and models trained from `blender/` renders almost certainly
-> learned from them. In particular "hand tracking finds 38% of wrists" compared the tracker with hands that were not in the picture. Renders are now refused when suit and skeleton differ by
-> more than 1 cm. Re-render, retrain and re-measure before quoting anything here.
+> reaching skeleton nobody could see. Every render-based number on this page, except in
+> the two sections on corrected renders, was measured on such images, and models trained
+> from `blender/` renders almost certainly learned from them. In particular "hand
+> tracking finds 38% of wrists" compared the tracker with hands that were not in the
+> picture. Renders are now refused when suit and skeleton differ by more than 1 cm.
+> Re-render, retrain and re-measure before quoting anything here.
 
 `pipeline/carry.py` verifies a carry without a per-procedure classifier. It
 follows one named object and the crew member's forearms, and confirms:
@@ -16,7 +18,7 @@ follows one named object and the crew member's forearms, and confirms:
 |---|---|
 | pick | a forearm or hand point within 0.5 object sizes of the object's box, and the object leaves the place it rested. Taken out of something closed: it was not seen anywhere for 1 s, then appeared inside its source region and moved half its size away from there, with a hand on it |
 | move | the held object has travelled one object size from where it was picked |
-| place | the object rests inside the target region, untouched, for 1 s |
+| place | the last touch was inside the target region, every hand that was on or near the object was then seen clear of it for 0.2 s without a break, and it rests there for 1 s |
 
 Which hand does it, which object it is and which regions are involved are
 parameters. Nothing is learned: the verifier has no weights. A new procedure
@@ -34,6 +36,52 @@ Status: wired into project setup as the `carry` library (docs/project-setup.md,
 "Name your own objects"); measured below on renders only, not on a real camera. The detector it was measured with is the shipped payload YOLO
 (red, yellow, main box). Open-vocabulary detection is measured below and is
 not good enough yet to replace it.
+
+## On the corrected renders, 23 December 2026: when a hand has let go
+
+**Synthetic only.** The 28 finished takes of `runs/crew_train` (15 in station clothes,
+13 in the spacesuit, two boxes each). The boxes are the exact visible ones with 1 px of
+noise, so this tests the hands and the rules, not the detector. Development data: the
+rule was changed while looking at it. `runs/crew_test` is untouched.
+
+Any clearly visible wrist away from the box used to count as the release, the other
+hand's too. With the holding hand hidden behind the box, the free hand in plain view was
+enough to confirm a place. Now the hand that may hold it must itself be seen clear.
+
+| Before → after, hands from | Picks | Moves | Places in time | Places reported before the release can be seen | False events |
+|---|---:|---:|---:|---:|---:|
+| the renderer (true hands) | 56 → 56 of 56 | 56 → 56 of 56 | 18 → 18 of 20 | 0 → 0 | 1 → 1 of 416 |
+| MediaPipe, as deployed | 53 → 53 | 54 → 54 | 1 → 2 | 19 → 9 | 3 → 3 |
+| yolo26s-pose in the same pose stage | 55 → 55 | 55 → 55 | 7 → 8 | 9 → 6 | 4 → 3 |
+
+- 20 of the 56 places can be seen at all: in the others a glove stays at the box, or the
+  video ends first.
+- A place "before the release can be seen" is true by luck. The hand was reported clear
+  of the box while it was still there. It counts as neither confirmed nor false.
+- A false event is a place while the box moves or a hand still holds it, a pick before
+  the box moves, a place in the other region, any event for a box carried back, or one
+  with the hands taken out of the evidence.
+- The twin cannot show the failure that was fixed: its crew always lets go as the box
+  comes to rest. `test_the_other_hand_seen_away_is_not_a_release` reproduces it.
+- **The price.** A hand that is reported at the box once and never seen again blocks the
+  place, and the crew has to confirm the step. With MediaPipe 15 places are reported
+  instead of 25; the ten lost ones were true, but came before the release could be seen.
+- **Still open.** A wrist confidently reported in the wrong place for 0.2 s (MediaPipe,
+  take 24: "placed" 6.7 s before the hand let go), a hand-over to a hand that was never
+  seen at the box, and a small object held at the fingertips.
+
+Three more faults of the same check, found by attacking the new rule with made-up
+sequences, each now with a test:
+
+- The release was counted in frames. At 30 FPS a wrist wrong for 0.1 s was enough, and
+  single wrong frames added up over the whole hold.
+- A box touched once by a hand the tracker then lost, which drifted off by itself and
+  settled elsewhere, was "picked" and "moved" by the next hand that touched it.
+- A move that came too early was discarded with the box still in the hand, for example
+  when a crew check stands between pick and move. The next frame ended in an error that
+  stopped the live loop and left the window frozen.
+
+So the hands are the limit, not the rules: [which skeleton they should come from](bas-perception.md#which-skeleton-the-decisions-should-read-23-december-2026).
 
 ## MediaPipe Hand Landmarker, 22 December 2026
 
