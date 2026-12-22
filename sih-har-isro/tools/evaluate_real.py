@@ -128,7 +128,10 @@ def evaluate_take(take_dir: Path, runner: Optional[LSTMRunner],
                   rack_normalize: bool = False,
                   max_frames: int = 0,
                   upright: bool = True,
-                  pose_source: str = "mediapipe") -> Optional[dict]:
+                  pose_source: str = "mediapipe",
+                  detector=None) -> Optional[dict]:
+    """`detector`: the instance whose identity main() checked against the
+    checkpoint. Every take is scored through that same object."""
     import cv2
     from pipeline.har_pipeline import OptimizedMPWrapper, perceive, to_frame_size, _make_box_detector
     from pipeline.rack_frame import RackFrameNormalizer
@@ -161,7 +164,7 @@ def evaluate_take(take_dir: Path, runner: Optional[LSTMRunner],
     # w, h stay the render's native size for pixel pose error / truth boxes.
     fw, fh = FRAME_WIDTH, FRAME_HEIGHT
     box_scale = np.array([fw / w, fh / h, fw / w, fh / h])
-    hmr_poses = hmr_dets = hmr_stats = backend = detector = None
+    hmr_poses = hmr_dets = hmr_stats = backend = None
     if pose_source == "hmr":
         # The HMR route is tools/build_sequences._frame_inputs, the exact code
         # that built the HMR training set: the configured detector backend +
@@ -175,9 +178,13 @@ def evaluate_take(take_dir: Path, runner: Optional[LSTMRunner],
         hmr_poses, hmr_dets, _, hmr_stats = _frame_inputs(
             str(take_dir.parent), take_dir, cam_dir, "hmr", upright=False)
         n = min(n, len(hmr_poses))
+        used = {k: hmr_stats.get(k) for k in DETECTOR_KEYS}
+        if detector is not None and used != detector_contract(detector):
+            raise SystemExit(f"{take_dir.name}: the HMR pass used detector {used}, not the one checked "
+                             f"against the checkpoint. Its weights changed during this run.")
     else:
         backend = OptimizedMPWrapper(frame_wh=(fw, fh), upright=upright)
-        detector = _make_box_detector(fw, fh)
+        detector = detector or _make_box_detector(fw, fh)
         # Same fatal check as build_sequences._frame_inputs: a scoring run
         # must not silently score through a detector fallback different from
         # config.DETECTOR_BACKEND (confirmed real mismatch, 2026-09-27 audit).
@@ -483,7 +490,8 @@ def main():
     # weights under the same class name shift the object slots, and the result
     # would describe neither the model nor the detector.
     from pipeline.har_pipeline import _make_box_detector
-    served = detector_contract(_make_box_detector(FRAME_WIDTH, FRAME_HEIGHT))
+    detector = _make_box_detector(FRAME_WIDTH, FRAME_HEIGHT)
+    served = detector_contract(detector)
     unverified = []
     if runner is not None:
         trained = {**runner.contract, "rack_normalized": args.rack_normalize}
@@ -510,7 +518,8 @@ def main():
                 continue
         row = evaluate_take(take_dir, runner, args.camera,
                             args.rack_normalize, args.max_frames,
-                            upright=not args.no_upright, pose_source=args.pose_source)
+                            upright=not args.no_upright, pose_source=args.pose_source,
+                            detector=detector)
         if row is None:
             continue
         rows.append(row)

@@ -5,21 +5,27 @@ The BAS classifier answers "which of 8 fixed actions is this?", so every new
 procedure would need new labelled video. This module asks what happened to one
 named object instead, from measurements any procedure shares:
 
-    contact  a visible hand point (wrist or index fingertip) inside the
-             object's box, expanded by CONTACT_MARGIN object sizes
-    pick     contact, then the object leaves the position it rested at
-    move     the held object has travelled MOVE_SIZES object sizes from there
-    place    the object rests inside the target region, untouched, for REST_S
+    contact  a forearm or hand point inside the object's box, expanded by
+             CONTACT_MARGIN object sizes
+    pick     the object, at rest before, has left that place and a hand is on
+             it in the frame that shows it
+    move     the object travelled MOVE_SIZES object sizes while associated with
+             a hand, and a hand is on it in the frame that completes it
+    place    the hand last touched it inside the target region, was then SEEN
+             clear of it, and the object rests there for REST_S
+
+A hand the tracker lost is unknown, never "not touching". Released objects keep
+travelling in microgravity, so displacement alone proves nothing: travel counts
+only while a hand is associated with the object, and a place needs an observed
+release. When the evidence never comes, the step stays unconfirmed.
 
 Which hand, which object and which regions are parameters. A missing or
-ambiguous observation never advances a phase: an object the detector loses
-keeps its phase until it is seen again. Coordinates are normalised image
+ambiguous observation never advances a phase. Coordinates are normalised image
 coordinates (0..1), so the camera must be fixed to the station, as for the
 rest of the pipeline; "rest" is measured against the image, i.e. the rack.
 
-Limits: one camera cannot separate touching from passing in front, and a box
-that drifts while released is not at rest. Nothing here reads intent, grip or
-an instrument state.
+Limits: one camera cannot separate touching from passing in front. Nothing
+here reads intent, grip or an instrument state.
 """
 from __future__ import annotations
 
@@ -35,10 +41,16 @@ import numpy as np
 # blender_core takes), so the whole forearm chain counts, at any visibility.
 # Chosen on the core takes, scored on the audit takes: docs/object-carry.md.
 HAND_LANDMARKS = tuple(range(13, 23))
-VISIBILITY_MIN = 0.0
+WRISTS = (15, 16)
 CONTACT_MARGIN = 0.5    # object sizes added around the box for "touching"
 CONTACT_MEMORY_S = 0.55  # a hand occluded by the object it holds still holds it
+CLEAR_VISIBILITY = 0.5  # a wrist this visible, with no arm point near the object, was seen clear of it
+CLEAR_MARGIN = 1.0      # "near" for a release: wider than contact, because a hand holding an object still
+                        # can project just outside the contact zone and would read as let go
+CLEAR_FRAMES = 3        # frames that must show it since the last touch: one frame is wrong too often
+SETTLE_S = 5.0          # an event may wait this long for the place before it to finish verifying
 PICK_SIZES = 0.15       # displacement from rest, while touched, that counts as picked
+LEAVE_SIZES = 0.5       # displacement from where it was put down that counts as gone again
 MOVE_SIZES = 1.0        # displacement from the pick point that counts as moved
 REST_SIZES = 0.15       # spread of positions over REST_S that counts as still
 REST_S = 1.0
@@ -83,11 +95,18 @@ class Region:
 
 
 def hand_points(pose: Optional[np.ndarray]) -> np.ndarray:
-    """Forearm and hand points from a 132-vector (33 x [x, y, z, visibility])."""
+    """Forearm and hand points of a 132-vector (33 x [x, y, z, visibility]) as
+    rows of x, y, visibility, landmark index. No detected body: no rows."""
     if pose is None or not np.any(pose):
-        return np.zeros((0, 2), dtype=np.float32)
+        return np.zeros((0, 4), dtype=np.float32)
     lm = np.asarray(pose, dtype=np.float32).reshape(33, 4)[list(HAND_LANDMARKS)]
-    return lm[lm[:, 3] >= VISIBILITY_MIN, :2]
+    return np.column_stack([lm[:, :2], lm[:, 3], HAND_LANDMARKS]).astype(np.float32)
+
+
+def hand_near(hands: np.ndarray, box, margin: float) -> bool:
+    """Any hand point inside `box` grown by `margin` on every side."""
+    x, y = hands[:, 0], hands[:, 1]
+    return bool(np.any((x >= box[0] - margin) & (x <= box[2] + margin) & (y >= box[1] - margin) & (y <= box[3] + margin)))
 
 
 class CarryVerifier:
@@ -96,7 +115,8 @@ class CarryVerifier:
     `update(t, detections, hands)` takes the frame time in seconds, this
     frame's detections as (label, normalised box) pairs, and hand points from
     `hand_points()`. It returns the events completed on this frame, in order;
-    `events` keeps every (name, time) so far. Each event fires once.
+    `events` keeps every (name, time) so far. Each event fires once, until
+    `rearm()` asks for it to be shown again.
     """
 
     PHASES = ("pick", "move", "place")
@@ -105,14 +125,35 @@ class CarryVerifier:
         self.label, self.target, self.source = label, target, source
         self.events: List[Tuple[str, float]] = []
         self._pos = self._size = self._seen = self._box = None
-        self._rest_box = None         # where it last rested untouched
-        self._pick_box = None
-        self._touch_t = None
-        self._window: Deque[Tuple[float, np.ndarray, bool]] = deque()
+        self._down_box = None         # where it came to rest in the target, until it is seen to leave
+        self._rest_box = None         # where it last rested, not held
+        self._carry_box = None        # where the current unbroken association with a hand began
+        self._window: Deque[Tuple[float, np.ndarray]] = deque()
+        self._forget_hand()
+
+    def _forget_hand(self) -> None:
+        self._touch_t = None          # last frame with a hand on the object
+        self._touch_pos = None        # where the object was in that frame
+        self._clear = 0               # frames since then that showed the hand clear of it
+
+    @property
+    def settling(self) -> bool:
+        """Down in the target, and only the release is left to see."""
+        return len(self.events) == 2 and self._down_box is not None
 
     @property
     def done(self) -> bool:
         return len(self.events) == len(self.PHASES)
+
+    def rearm(self, phase: str) -> None:
+        """Forget `phase` and everything after it: only a fresh performance,
+        observed from here on, can confirm it again."""
+        self.events = self.events[:self.PHASES.index(phase)]
+        self._rest_box = self._carry_box = None
+        self._window.clear()
+        self._down_box = None
+        if phase == "place":
+            self._forget_hand()   # a fresh touch and release; otherwise it may still be in the hand
 
     def _track(self, t: float, detections: Iterable) -> Optional[Box]:
         """The detection of this label nearest the last position. Before the
@@ -122,7 +163,7 @@ class CarryVerifier:
             self._pos = None          # identity lost (or time went backwards): lock again like at the start
             if t < self._seen:
                 self._window.clear()
-                self._touch_t = None
+                self._forget_hand()
         if self._pos is None:
             if self.source is not None and not self.events:   # after the pick the object may be anywhere
                 cands = [b for b in cands if self.source.contains(((b[0] + b[2]) / 2, (b[1] + b[3]) / 2))]
@@ -151,36 +192,47 @@ class CarryVerifier:
         self._size = size if self._size is None else 0.8 * self._size + 0.2 * size
         self._pos, self._seen, self._box = pos, t, np.array(box, dtype=np.float32)
 
-        m = CONTACT_MARGIN * self._size
-        touching = bool(len(hands)) and bool(np.any(
-            (hands[:, 0] >= x0 - m) & (hands[:, 0] <= x1 + m) & (hands[:, 1] >= y0 - m) & (hands[:, 1] <= y1 + m)))
+        touching = hand_near(hands, box, CONTACT_MARGIN * self._size)
         if touching:
-            self._touch_t = t
-        held = self._touch_t is not None and t - self._touch_t <= CONTACT_MEMORY_S
+            if self._touch_t is None or t - self._touch_t > CONTACT_MEMORY_S or self._clear >= CLEAR_FRAMES:
+                self._carry_box = self._box       # a new association: earlier travel was not carried
+            self._touch_t, self._touch_pos, self._clear = t, pos, 0
+        elif hand_near(hands, box, CLEAR_MARGIN * self._size):
+            self._clear = 0
+        elif np.any(np.isin(hands[:, 3], WRISTS) & (hands[:, 2] >= CLEAR_VISIBILITY)):
+            self._clear += 1
+        released = self._touch_t is not None and self._clear >= CLEAR_FRAMES
 
-        self._window.append((t, pos, touching))
-        while self._window and t - self._window[0][0] > REST_S:
+        self._window.append((t, pos))
+        while t - self._window[0][0] > REST_S:
             self._window.popleft()
-        pts = np.array([p for _, p, _ in self._window])
-        still = float(np.max(np.linalg.norm(pts - pts.mean(0), axis=1))) <= REST_SIZES * self._size
-        untouched = not any(tc for _, _, tc in self._window)
-        rested = still and untouched and self._window[-1][0] - self._window[0][0] >= REST_S * 0.9
+        pts = np.array([p for _, p in self._window])
+        still = (t - self._window[0][0] >= REST_S * 0.9
+                 and float(np.max(np.linalg.norm(pts - pts.mean(0), axis=1))) <= REST_SIZES * self._size)
 
-        new = []
-        phase = len(self.events)
+        in_target = (self._touch_pos is not None and self.target.contains(self._touch_pos)
+                     and self.target.contains(pos))
+        phase, name = len(self.events), None
+        if phase == 2:
+            if self._down_box is None:
+                self._down_box = self._box if still and in_target else None
+            elif _shift(self._box, self._down_box) >= LEAVE_SIZES * self._size:
+                self._down_box = None    # an object passing in front shifts the detection by less than this
         if phase == 0:
-            if not held:
-                if rested or self._rest_box is None:
-                    self._rest_box = self._box
-            elif self._rest_box is not None and _shift(self._box, self._rest_box) >= PICK_SIZES * self._size:
-                self._pick_box = self._rest_box
-                new.append("pick")
-        elif phase == 1 and _shift(self._box, self._pick_box) >= MOVE_SIZES * self._size:
-            new.append("move")
-        elif phase == 2 and rested and self.target.contains(pos):
-            new.append("place")
-        self.events += [(name, t) for name in new]
-        return new
+            # Once touched, still is not enough: a hand the tracker lost may be holding it.
+            if still and (self._touch_t is None or released):
+                self._rest_box = self._box
+            elif touching and self._rest_box is not None and _shift(self._box, self._rest_box) >= PICK_SIZES * self._size:
+                self._carry_box, name = self._rest_box, "pick"
+        elif phase == 1:
+            if touching and _shift(self._box, self._carry_box) >= MOVE_SIZES * self._size:
+                name = "move"
+        elif still and in_target and released and t - self._touch_t >= REST_S * 0.9:
+            name = "place"
+        if name is None:
+            return []
+        self.events.append((name, t))
+        return [name]
 
 
 class CarryRun:
@@ -208,24 +260,41 @@ class CarryRun:
 
     def reset(self) -> None:
         self.verifiers = {obj: CarryVerifier(obj, slot["target"], slot["source"]) for obj, slot in self._per.items()}
-        self.pending: List[str] = []
+        self._waiting: List[Tuple[str, float]] = []
 
-    def deliver(self, new: Sequence[str], machine) -> int:
-        """Give the state machine the events seen so far, in order. An event is
-        one-shot (the verifier cannot repeat it), so one that arrives while an
-        earlier step is still expected, a crew-confirmed step for instance, is
-        kept and offered again each frame: the machine raises its out-of-order
-        hold once, and confirms the step when it becomes the expected one.
-        Returns the step ID of the last event offered, or 0."""
-        self.pending.extend(new)
-        last, keep = 0, []
-        for action in self.pending:
-            if not any(s.get("action") == action for s in machine.steps[machine.current_step_idx:]):
-                continue                          # no step left for it
-            last = machine.verified_transfer(action, 1.0) or last
-            if any(s.get("action") == action for s in machine.steps[machine.current_step_idx:]):
-                keep.append(action)
-        self.pending = keep
+    def deliver(self, new: Sequence[str], machine, t: float) -> int:
+        """Give the state machine this frame's events. An event confirms a step
+        only if that step is expected when it happens. One that comes early
+        raises the machine's out-of-order hold and is then discarded, and its
+        object is re-armed: the action has to be performed again when its step
+        is due, because by then the old observation is no longer evidence.
+
+        One case is not early. Verifying a place takes a second or more after
+        the object is down, and a glove may hover over it; reaching for the next
+        object meanwhile is correct work. While the expected place is settling,
+        such an event waits, up to SETTLE_S, for that place to be confirmed
+        first. If it is not, the event was early after all.
+        Returns the step ID of the last event that matched a step, or 0."""
+        def due():
+            return (machine.current_step or {}).get("action") or ""
+
+        queue, last = self._waiting + [(action, t) for action in new], 0
+        while (item := next((e for e in queue if e[0] == due()), None)):   # what is due now, in step order
+            queue.remove(item)
+            last = machine.verified_transfer(item[0], 1.0) or last
+        phase, _, settling = due().partition(":")
+        may_wait = phase == "place" and self.verifiers[settling].settling
+        self._waiting, discarded = [], set()
+        for action, seen in queue:
+            obj = action.split(":", 1)[1]
+            if obj in discarded or not any(s.get("action") == action for s in machine.steps[machine.current_step_idx:]):
+                continue                                                   # no step left for it
+            if may_wait and t - seen <= SETTLE_S:
+                self._waiting.append((action, seen))
+                continue
+            last = machine.verified_transfer(action, 1.0) or last          # early: raises the hold
+            self.verifiers[obj].rearm(action.split(":", 1)[0])
+            discarded.add(obj)
         return last
 
     def observe(self, t: float, detections: Iterable, pose, frame_wh: Tuple[int, int]) -> List[str]:
@@ -285,7 +354,10 @@ class ObjectDetector:
 def _selftest() -> None:
     target = Region("tray", (0.6, 0.4, 0.9, 0.7))
     v = CarryVerifier("box", target, Region("rack", (0.1, 0.4, 0.4, 0.7)))
-    hand_far = np.array([[0.05, 0.05]], dtype=np.float32)
+    def hand(x, y):
+        return np.array([[x, y, 1.0, 16]], dtype=np.float32)
+
+    hand_far, lost = hand(0.05, 0.05), np.zeros((0, 4), dtype=np.float32)
 
     def box_at(x, y, s=0.06):
         return [("box", (x - s / 2, y - s / 2, x + s / 2, y + s / 2)), ("other", (x, y, x + s, y + s))]
@@ -296,11 +368,11 @@ def _selftest() -> None:
         t += 0.1
     path = np.linspace([0.25, 0.55], [0.75, 0.55], 30)
     for x, y in path:                         # carried, hand on it
-        v.update(t, box_at(x, y), np.array([[x, y]], dtype=np.float32))
+        v.update(t, box_at(x, y), hand(x, y))
         t += 0.1
     assert [e for e, _ in v.events] == ["pick", "move"], v.events
     for _ in range(5):                        # released, hand still near: not placed yet
-        v.update(t, box_at(0.75, 0.55), np.array([[0.75, 0.55]], dtype=np.float32))
+        v.update(t, box_at(0.75, 0.55), hand(0.75, 0.55))
         t += 0.1
     assert len(v.events) == 2
     for _ in range(15):                       # hand gone, box still in the tray
@@ -322,7 +394,7 @@ def _selftest() -> None:
     for _ in range(15):
         wrong.update(t, box_at(0.25, 0.55), hand_far); t += 0.1
     for x, y in np.linspace([0.25, 0.55], [0.25, 0.15], 20):
-        wrong.update(t, box_at(x, y), np.array([[x, y]], dtype=np.float32)); t += 0.1
+        wrong.update(t, box_at(x, y), hand(x, y)); t += 0.1
     for _ in range(20):
         wrong.update(t, box_at(0.25, 0.15), hand_far); t += 0.1
     assert [e for e, _ in wrong.events] == ["pick", "move"], wrong.events

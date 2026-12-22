@@ -61,9 +61,9 @@ only the objects do.
 
    | Sentence | The camera must show |
    |---|---|
-   | Pick up the laptop [from rack a] | a hand or forearm on the laptop while it leaves where it rested |
-   | Move the laptop | the held laptop travelled one object size |
-   | Place the laptop in rack b | the laptop at rest in rack b for 1 s, no hand on it |
+   | Pick up the laptop [from rack a] | a hand or forearm on the laptop once it has left where it rested |
+   | Move the laptop | the laptop travelled one object size while a hand stayed on it |
+   | Place the laptop in rack b | last touched inside rack b, the hand then seen moving clear, the laptop at rest there for 1 s |
    | anything else ("Check the laptop powers on") | nothing: **Confirm performed by crew** |
 
    Either hand counts. A sentence that only *sounds* like an action ("Take a photo of the
@@ -89,9 +89,9 @@ only the objects do.
    were unstable. Label frames spread over the whole video, with the object partly hidden by
    a hand in some of them.
 
-One-shot events: a pick, move or place seen while an earlier step (a crew-confirmed check,
-say) is still expected is held, the crew is asked to correct the order, and the event is
-offered again as soon as its step becomes the expected one.
+A hand the tracker loses is unknown, not absent: drift is never a move, and a place waits
+until the hand is actually seen clear. A pick, move or place performed before its step is due
+holds the run, is not counted later, and has to be performed again when its step comes up.
 
 Limits: one camera cannot separate touching from passing in front; an object the detector
 loses is not tracked; a hand beside a placed object delays the place confirmation. Each

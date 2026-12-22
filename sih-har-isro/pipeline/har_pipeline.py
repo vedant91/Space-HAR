@@ -537,11 +537,11 @@ class HARPipeline:
         self._lstm_label_map = {}
         self.model_banner = "MODEL none - no step classifier loaded"
         if self.transfer:
-            self.model_banner = "Tagged transfer · pick / check / throw"
+            self.model_banner = "Tagged transfer | pick / check / throw"
             return
         if self.carry:
-            self.model_banner = (f"Named objects · pick / move / place · {', '.join(self.project.carry['objects'])} "
-                                 f"· detector {self.project.carry['detector'].name}")
+            self.model_banner = (f"Named objects | pick / move / place | {', '.join(self.project.carry['objects'])} "
+                                 f"| detector {self.project.carry['detector'].name}")
             return
         if self.lstm_path:
             self._load_explicit_lstm(self.lstm_path)
@@ -1054,7 +1054,7 @@ class HARPipeline:
             while not self.manual_requests.empty():
                 self.state_machine.confirm_manual(self.manual_requests.get_nowait())
             step = self.carry.deliver(self.carry.observe(t, self._prev_dets, self._observed_pose,
-                                                        (FRAME_WIDTH, FRAME_HEIGHT)), self.state_machine)
+                                                        (FRAME_WIDTH, FRAME_HEIGHT)), self.state_machine, t)
             if step:
                 self._last_pred = step, 1.0
             self._guide_waiting(t)

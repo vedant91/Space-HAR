@@ -19,6 +19,59 @@ Status: wired into project setup as the `carry` library (docs/project-setup.md,
 (red, yellow, main box). Open-vocabulary detection is measured below and is
 not good enough yet to replace it.
 
+## Correction, 22 December 2026: hand evidence
+
+**The carry results further down this page were too generous.** They counted a
+move or place confirmed from the box alone. With the recorded boxes unchanged
+and the hand evidence removed after the pick, that verifier still confirmed a
+move or place in 15 of 15 audit carries, and again in 15 of 15 with a hand seen
+in a far corner. Its "0 / 16 false places" only tested the wrong tray.
+
+Now travel counts only while a hand is associated with the object, a place needs
+the last touch inside the region and the hand then *seen* clear of it, and an
+event that comes before its step is discarded and must be performed again.
+Same 8 audit takes; settings chosen on the core takes:
+
+| Audit takes | Before | Now | Now, with the renders' true hand positions |
+|---|---:|---:|---:|
+| Picks within 1.5 s | 8 / 16 | 8 / 16 | 13 / 16 |
+| Moves | 15 / 16 | 13 / 16 | 14 / 16 |
+| Observable places | 5 / 6 | 2 / 6 | 5 / 6 |
+| False move or place, hand lost after the pick | 15 / 15 | 0 / 13 | 0 / 14 |
+| False move or place, hand seen elsewhere (free drift) | 15 / 15 | 0 / 13 | 0 / 14 |
+| False place in the other tray | 0 / 16 | 0 / 16 | 1 / 16 |
+
+- The lost recall is mostly hand tracking: with true hands the same rules reach
+  5 / 6 places and 13 / 16 picks. Wrists are the next thing to improve, not these thresholds.
+- The one false place with true hands is open: a box held still for examination
+  while every hand point projects clear of it. One camera cannot rule that out.
+- The place clock now starts when the true hand is first clear of the box. The
+  gloves hover for about 3 s after letting go, and no camera sees a release
+  sooner. Two places became unobservable (6, not 8). This scoring change was made
+  after seeing results; both columns use it. The release margin was also added
+  after an audit case showed the hole, so the audit is no longer fully untouched.
+
+- Reaching for the next object while a glove still hovers over the last one is
+  correct work, so an event waits up to 5 s for the place before it to finish
+  verifying instead of raising an out-of-order hold.
+
+### Baseline for every layer
+
+`python tools/evaluate_system.py runs/blender_audit_r1 --out runs/system_eval/today.json`
+(about 20 s once perception is cached; `--compare` prints an earlier run beside it).
+Ranges are 95% bootstrap over takes.
+
+| 8 audit takes | Now | Range | MVP target |
+|---|---:|---:|---:|
+| Payload found | 97.2% | 94-99% | 95% |
+| Payload boxes that are right | 97.5% | 95-99% | 95% |
+| Visible wrists reported visible | 50.2% | 40-61% | 90% |
+| Visible wrists within half a torso | 38.3% | 21-59% | 90% |
+| Activity windows right | 57.9% | 44-72% | 90% |
+| Eight-step procedures completed | 2 / 8 | 0-62% | 90% |
+| Unsupported carry events | 0 / 90 | 0-3.3% | 1% |
+| Live speed on this Mac | 18 FPS, p95 56 ms | | 20 FPS, 150 ms |
+
 ## Open-vocabulary detection (YOLOE-26s)
 
 Files, kept out of git under `runs/weights/` (Ultralytics assets v8.4.0):
