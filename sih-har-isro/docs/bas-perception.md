@@ -53,10 +53,23 @@ epochs, last weights, mean and range over three random starts.
 | | yolo26s-pose | 93% (92-95) | 71% (69-73) |
 | | true skeleton | 99% (99-100) | 98% (98-99) |
 
-Six takes are few. Over all 28 takes in five rounds, each take scored by a network that did
-not train on it, the new layout gives MediaPipe 84% / 87% and yolo26s-pose 90% / 84%
-(clothes / suit). In the suit the two skeletons are not told apart. The same check of the
-old layout was still running when this was written.
+Six takes are few, so all 28 were scored in five rounds, each take by a network that did
+not train on it. One random start per round, mean over takes:
+
+| Features relative to | Skeleton | Station clothes (15 takes) | Spacesuit (13 takes) |
+|---|---|---:|---:|
+| the picture | none, boxes only | 68% | 71% |
+| the body, as shipped | MediaPipe | 72% | 74% |
+| | yolo26s-pose | 75% | 73% |
+| the payload case, new | none, boxes only | 79% | 83% |
+| | MediaPipe | 84% | 87% |
+| | yolo26s-pose | 90% | 84% |
+| | true skeleton | 98% | 95% |
+
+The new layout gives MediaPipe 12 points more (95% range 8 to 16) and yolo26s-pose 13
+(7 to 20). In that layout yolo26s-pose leads by 6 points in station clothes (1 to 11); in
+the suit the two are not told apart (-9 to 4). MediaPipe adds 4 points to the boxes alone
+(-1 to 8), which is not certain. A perfect skeleton would add about 10 to 12 more.
 
 YOLO boxes have no angle, so `pipeline/rack_frame.py` takes its frame from the torso. When
 nobody is found, or the body points at the camera, every feature becomes zero, the boxes'
