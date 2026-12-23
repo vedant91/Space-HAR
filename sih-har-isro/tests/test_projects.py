@@ -3,7 +3,7 @@ import json
 import pytest
 import torch
 
-from config.experiment_config import STEP_CONFIRM_FRAMES
+from config.experiment_config import STEP_ALARM_FRAMES
 from config.project import load_project
 from pipeline.har_pipeline import HARPipeline
 
@@ -39,7 +39,7 @@ def test_custom_checkpoint_drives_order_and_spoken_instructions(tmp_path, tiny_l
     history = pipeline.voice.history
 
     def observe(step):
-        for _ in range(2 * STEP_CONFIRM_FRAMES):
+        for _ in range(STEP_ALARM_FRAMES):
             state.feed_prediction(step, .95, entropy=.1)
 
     try:

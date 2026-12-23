@@ -4,12 +4,13 @@ rendered camera cannot see into the case, and said step 8 all the way through fo
 import json
 
 import numpy as np
+import pytest
 import torch
 
 from pipeline.features import ABSENT
 from tests.conftest import import_tool
 from pipeline.step_reader import StepReader
-from train.train_lstm import SWAP_SIDES, HARLSTMClassifier, exchange_colours, other_views, read_arms_and_boxes_only
+from train.train_lstm import SWAP_SIDES, HARLSTMClassifier, SkeletonSequenceDataset, exchange_colours, other_views, read_arms_and_boxes_only
 
 BOX = 132            # red x, y, seen, yellow x, y, seen, main x, y, seen, left and right hand to the nearest box
 
@@ -83,7 +84,8 @@ def test_exchanged_colours_exchange_the_steps_too():
     torch.manual_seed(0)
     x, steps = _windows(200, 4), {i: i + 1 for i in range(8)}
     y = torch.arange(200) % 8
-    a, b = exchange_colours(x, y, steps)
+    a, b = exchange_colours(x, torch.eye(8)[y], steps)
+    b = b.argmax(1)
     moved = (a != x).flatten(1).any(1)
     assert 0.3 < moved.float().mean() < 0.7
     assert torch.equal(a[moved][..., BOX:BOX + 3], x[moved][..., BOX + 3:BOX + 6])
@@ -120,3 +122,14 @@ def test_nothing_is_put_down_before_it_was_picked_up():
     reader.reset()
     assert reader.read(window, place, labels, "case132+obj11")[0] == 3
     assert StepReader(payload_procedure=False).read(window * 0, place, labels, "case132+obj11")[0] == 5
+
+
+def test_a_window_between_two_steps_is_taught_as_both():
+    samples = np.array([[2] * 30, [2] * 18 + [3] * 12])
+    data = SkeletonSequenceDataset(np.zeros((2, 30, 143)), np.array([2, 2]), samples[:, :])
+    assert data.num_classes == 1                                                              # step 3 is nowhere the main one
+    data = SkeletonSequenceDataset(np.zeros((3, 30, 143)), np.array([2, 2, 3]), np.vstack([samples, [3] * 30]))
+    assert torch.allclose(data.shares, torch.tensor([[1.0, 0.0], [0.6, 0.4], [0.0, 1.0]]))
+    assert torch.equal(SkeletonSequenceDataset(np.zeros((2, 30, 143)), np.array([2, 3])).shares, torch.eye(2))
+    with pytest.raises(ValueError, match="same build"):
+        SkeletonSequenceDataset(np.zeros((3, 30, 143)), np.array([3, 2, 3]), np.vstack([samples, [3] * 30]))

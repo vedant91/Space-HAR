@@ -62,10 +62,13 @@ FEATURE_DIM = MODEL_FEATURE_DIM
 # ═══════════════════════════════════════════════════════════════
 
 class SkeletonSequenceDataset(Dataset):
-    def __init__(self, X: np.ndarray, y: np.ndarray):
+    def __init__(self, X: np.ndarray, y: np.ndarray, samples: np.ndarray | None = None):
         """
         X: (N, window_size, feature_dim)
         y: (N,) — step IDs (1-indexed)
+        samples: (N, window_size) — the step ID of every sample, if recorded. The target
+            is then the share of each step, so that half of one step and half of the
+            next is taught as 50/50 and not as a sure answer.
         """
         # Map step IDs to 0-indexed classes
         unique_labels = sorted(np.unique(y))
@@ -75,12 +78,18 @@ class SkeletonSequenceDataset(Dataset):
         self.X = torch.FloatTensor(X)
         self.y = torch.LongTensor([self.label_to_idx[int(label)] for label in y])
         self.num_classes = len(unique_labels)
+        self.shares = nn.functional.one_hot(self.y, self.num_classes).float()
+        if samples is not None:
+            shares = (samples[..., None] == np.array(unique_labels)).mean(1)
+            if len(shares) != len(y) or (shares[np.arange(len(y)), self.y] < shares.max(1)).any():
+                raise ValueError("y_samples.npy and y_labels.npy are not from the same build")
+            self.shares = torch.FloatTensor(shares / shares.sum(1, keepdims=True))
 
     def __len__(self):
         return len(self.X)
 
     def __getitem__(self, idx):
-        return self.X[idx], self.y[idx]
+        return self.X[idx], self.y[idx], self.shares[idx]
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -272,7 +281,8 @@ def train_model(data_dir: str = "dataset/skeleton_sequences",
     # by synthetic_pose.generate_dataset(); older datasets generated before
     # that fix won't have it, so fall back to a plain (still seeded, just not
     # leakage-safe) window-level split rather than hard-failing.
-    dataset = SkeletonSequenceDataset(X, y)
+    samples_path = Path(data_dir) / "y_samples.npy"
+    dataset = SkeletonSequenceDataset(X, y, np.load(samples_path) if samples_path.exists() else None)
     num_classes = dataset.num_classes
 
     groups_path = Path(data_dir) / "groups.npy"
@@ -341,13 +351,13 @@ def train_model(data_dir: str = "dataset/skeleton_sequences",
         # Train
         model.train()
         train_loss = 0.0
-        for X_batch, y_batch in train_loader:
-            X_batch, y_batch = X_batch.to(device), y_batch.to(device)
+        for X_batch, _, shares in train_loader:
+            X_batch, shares = X_batch.to(device), shares.to(device)
             optimizer.zero_grad()
             if payload_steps:
-                X_batch, y_batch = exchange_colours(other_views(X_batch), y_batch, steps)
+                X_batch, shares = exchange_colours(other_views(X_batch), shares, steps)
             logits = model(X_batch)
-            loss = criterion(logits, y_batch)
+            loss = criterion(logits, shares)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
             optimizer.step()
@@ -359,10 +369,10 @@ def train_model(data_dir: str = "dataset/skeleton_sequences",
         total = 0
         val_loss = 0.0
         with torch.no_grad():
-            for X_batch, y_batch in val_loader:
+            for X_batch, y_batch, shares in val_loader:
                 X_batch, y_batch = X_batch.to(device), y_batch.to(device)
                 logits = model(X_batch)
-                val_loss += criterion(logits, y_batch).item()
+                val_loss += criterion(logits, shares.to(device)).item()
                 preds = logits.argmax(dim=1)
                 correct += (preds == y_batch).sum().item()
                 total += len(y_batch)
@@ -414,17 +424,18 @@ def train_model(data_dir: str = "dataset/skeleton_sequences",
     return best_val_acc
 
 
-def exchange_colours(x: torch.Tensor, y: torch.Tensor, steps: dict) -> tuple[torch.Tensor, torch.Tensor]:
+def exchange_colours(x: torch.Tensor, shares: torch.Tensor, steps: dict) -> tuple[torch.Tensor, torch.Tensor]:
     """In half of the windows red is yellow and yellow is red, and steps 3 to 5 are 6 to 8.
     In the takes red always comes first, so "both boxes in sight" or "red is back" gave
-    the step away; now only the box that is handled does. `steps`: class index -> step."""
+    the step away; now only the box that is handled does. `shares`: (B, classes) targets,
+    `steps`: class index -> step."""
     index = {s: i for i, s in steps.items()}
     other = torch.tensor([index[{3: 6, 4: 7, 5: 8, 6: 3, 7: 4, 8: 5}.get(steps[i], steps[i])] for i in range(len(steps))],
-                         device=y.device)
+                         device=shares.device)
     swap = torch.rand(len(x), device=x.device) < 0.5
     red, yellow = x[..., 132:135], x[..., 135:138]
     swapped = torch.cat([x[..., :132], yellow, red, x[..., 138:]], -1)
-    return torch.where(swap[:, None, None], swapped, x), torch.where(swap, other[y], y)
+    return torch.where(swap[:, None, None], swapped, x), torch.where(swap[:, None], shares[:, other], shares)
 
 
 def read_arms_and_boxes_only(model: HARLSTMClassifier) -> None:

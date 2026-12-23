@@ -12,7 +12,7 @@ from typing import Optional, Callable, List
 from dataclasses import dataclass, field
 
 from config.experiment_config import (
-    EXPERIMENT_STEPS, STEP_CONFIRM_FRAMES, STEP_CONFIDENCE_THRESHOLD, STEP_ENTROPY_MAX,
+    EXPERIMENT_STEPS, STEP_ALARM_FRAMES, STEP_CONFIDENCE_THRESHOLD, STEP_CONFIRM_FRAMES, STEP_ENTROPY_MAX,
 )
 
 logger = logging.getLogger(__name__)
@@ -83,6 +83,7 @@ class ExperimentStateMachine:
         # Confirmation buffer (debounce noisy predictions)
         self._confirm_buffer: List[int] = []
         self._confirm_threshold = STEP_CONFIRM_FRAMES
+        self._run = (0, 0)         # the step named last, and how many times in a row for sure
         self._last_oos_key = None  # rate-limit out-of-sequence alerts
         # A future action is never permission to silently advance a mission
         # protocol.  Hold at the missing action until it is actually observed.
@@ -128,6 +129,7 @@ class ExperimentStateMachine:
 
     def clear_evidence(self):
         self._confirm_buffer.clear()
+        self._run = (0, 0)
 
     @property
     def awaiting_motion(self):
@@ -187,14 +189,14 @@ class ExperimentStateMachine:
         if self.experiment_complete or self.current_step.get("manual"):
             return
 
-        if confidence < STEP_CONFIDENCE_THRESHOLD:
-            return  # Ignore low-confidence predictions
-
-        if entropy is not None and entropy > STEP_ENTROPY_MAX:
-            return  # Confident top-1, but the rest of the distribution is too spread out to trust
-
-        if predicted_step_id not in self._positions or self.steps[self._positions[predicted_step_id]].get("manual"):
-            return  # Idle/unknown
+        sure = (confidence >= STEP_CONFIDENCE_THRESHOLD
+                and (entropy is None or entropy <= STEP_ENTROPY_MAX)     # else the rest of the distribution is too spread out to trust
+                and predicted_step_id in self._positions                 # else idle or unknown
+                and not self.steps[self._positions[predicted_step_id]].get("manual"))
+        if not sure:
+            self._run = (0, 0)
+            return
+        self._run = (predicted_step_id, self._run[1] + 1 if predicted_step_id == self._run[0] else 1)
 
         # Start experiment on first confident prediction
         if not self.experiment_started:
@@ -212,7 +214,18 @@ class ExperimentStateMachine:
             majority = max(set(self._confirm_buffer), key=self._confirm_buffer.count)
             majority_count = self._confirm_buffer.count(majority)
 
-            if majority_count >= int(self._confirm_threshold * 0.7):
+            if majority_count < int(self._confirm_threshold * 0.7):
+                return
+            record = self.step_records[self.current_step_idx]
+            followed = self._positions[majority] == self.current_step_idx + 1 and not self.awaiting_motion
+            if followed and (record.status == StepStatus.IN_PROGRESS or self.current_step.get("implied_by_next")):
+                # The expected step was seen, or cannot have been left out, and now the
+                # next one is being done: it is finished. The readings count for the next.
+                if record.status == StepStatus.PENDING:
+                    record.notes = "Not seen, inferred from the next step"
+                while record.status != StepStatus.COMPLETED:
+                    self._confirm_step(record.step_id, confidence)
+            if majority == self.expected_step_id or self._run[1] >= STEP_ALARM_FRAMES:
                 self._process_stable_prediction(majority, confidence)
 
     def _process_stable_prediction(self, stable_step_id: int, confidence: float):

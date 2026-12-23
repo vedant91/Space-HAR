@@ -28,43 +28,65 @@ five generated clips were looked at while the step model and the finder were cho
 
 The monitor named steps that nobody did: on eight NASA clips without a payload, in 86%
 of the samples. The classifier knows eight steps and no "none of them". On the corrected
-renders it was right in 25% of the windows and completed no procedure. Three changes:
+renders it was right in 25% of the windows and completed no procedure. Changed:
 
 1. **Box finder** (`models/yolo_boxes.pt`, `3a08f07f…`), trained further on corrected
    renders, labelled frames of three generated clips and NASA cabin frames with and
    without a pasted payload; 60% new weights, 40% old.
-2. **Step model** (`models/lstm_blender_core.pt`, `ba2cd999…`), positions relative to the
+2. **Step model** (`models/lstm_blender_core.pt`, `9f4404c6…`), positions relative to the
    payload case (`case132+obj11`). It reads arms and boxes only. Training shows the
-   takes turned, mirrored and stretched, and with the two colours exchanged.
+   takes turned, mirrored and stretched, and with the two colours exchanged. A window
+   between two steps is taught as the share of each: left out of training, as before,
+   the model was sure of a wrong step there.
 3. **One reader for the app and the scoring tools** (`pipeline/step_reader.py`): no step
    unless the case is seen in 5 of the 30 samples, and nothing is put down before it was
    picked up.
+4. **Order alarm** (`pipeline/state_machine.py`): it needs 1.5 s of the same other step,
+   not 0.5 s. A step in progress is done when the next one is seen. Opening the box
+   proves the approach, which a recording that starts at the box never shows. Verified
+   pick, move and place events still raise it at once.
 
-| Measured with the shipped app | Before | Now, all 28 takes | Now, six takes not trained on |
-|---|---:|---:|---:|
-| Step windows right (chance 12.5%) | 25.3% | 98.5% | 94.1% |
-| Eight-step procedures completed | 0 of 24 | 24 of 24 | 5 of 5 |
-| Steps confirmed before they began | 0 of 63 | 0 of 210 | 0 of 45 |
-| Payload boxes found | 89.9% | 96.3% | 97.7% |
-| Reported payload boxes that are right | 47.2% | 90.5% | 88.3% |
-| Hidden payload reported anyway | 62.0% | 2.7% | 3.2% |
-| Picks shown within 1.5 s | 73.2% | 91.1% | |
+**On takes the step model did not train on.** Three trainings, each without six other
+takes. The first is the shipped model. Its six takes and those of the second training
+were used to set the rules in 4; the third was scored once, with everything fixed.
+
+| | Set 1, shipped | Set 2 | Set 3, untouched | All |
+|---|---:|---:|---:|---:|
+| Step windows right (chance 12.5%) | 93.9% | 92.8% | 93.5% | 93.4% |
+| Eight-step procedures completed | 5 of 5 | 5 of 5 | 5 of 5 | 15 of 15 |
+| Takes with a false order alarm | 0 of 6 | 0 of 6 | 0 of 6 | 0 of 18 |
+| Wrong or shortened procedures noticed | 1 of 1 | 1 of 1 | **0 of 1** | 2 of 3 |
+
+| The shipped app on all 28 takes (22 trained on) | Before | Now |
+|---|---:|---:|
+| Step windows right | 25.3% | 98.4% |
+| Eight-step procedures completed | 0 of 24 | 24 of 24 |
+| Payload boxes found | 89.9% | 96.3% |
+| Reported payload boxes that are right | 47.2% | 90.5% |
+| Hidden payload reported anyway | 62.0% | 2.7% |
+| Picks shown within 1.5 s | 73.2% | 91.1% |
 
 | Footage that is not a render | Before | Now |
 |---|---:|---:|
 | NASA, no payload: samples with a step named | 1871 of 2184 | 0 of 2184 |
 | NASA: steps confirmed by mistake | 11 | 0 |
-| Generated clips: right step named | 68 of 235 | 114 of 235 |
-| Generated clips: wrong step named | not counted | 67 of 235 |
+| Generated clips: right step named | 68 of 235 | 55 of 235 |
+| Generated clips: wrong step named | not counted | 33 of 235 |
 
-**Limits.** The 28-take column contains 22 training takes. The other six chose the best
-training round, so 94.1% is somewhat flattering too; `runs/crew_test` is not rendered yet.
-The rule thresholds were set on the NASA clips they are reported on. On generated clips
-the step is not reliable: in `cabin` the hand reaches for red between two boxes close
-together and the model says yellow (41 of 48 samples). Putting a box down is seldom seen
-by the carry check (2 of 20). No footage shows an astronaut idle next to the case, so
-nobody knows what is named then. The old scores used the shipped finder of that day; it
-took a server rack for the case in `gemini`, so some of its 68 were luck.
+**Limits.**
+
+- **A step left out can go unnoticed.** Take 17 goes from picking to placing without
+  examining. The model that had not seen it read "examine" for 1.4 s in between and
+  called the procedure complete. A real step can be read as briefly, so no waiting time
+  separates the two. It is the only take of its kind; this needs more of them.
+- On generated clips the app mostly names nothing, and a third of the names are wrong. In
+  `cabin` the hand reaches for red between two boxes close together and the model says
+  yellow (30 of 48 samples).
+- The box finder trained on the takes of sets 2 and 3. `runs/crew_test` is not rendered.
+- The case rule was set on the NASA clips it is reported on. No footage shows an
+  astronaut idle next to the case, so nobody knows what is named then.
+- Putting a box down is seldom seen by the carry check (2 of 20).
+- The old 68 were partly luck: the finder of that day took a server rack for the case.
 
 To repeat it, from `sih-har-isro`:
 
@@ -72,11 +94,13 @@ To repeat it, from `sih-har-isro`:
 python tools/export_yolo_labels.py --help      # labels for the renders
 python tools/export_clip_boxes.py --clips runs/body_benchmark --cabin <NASA frames> --out runs/crew_boxes/real
 python train/train_twin_boxes.py <data.yaml> <work> --epochs 10 --imgsz 640 --mix 0.6
-python tools/build_sequences.py --dataset runs/crew_train --out runs/crew_steps/seq --rack-normalize --open-case-views
-python train/train_lstm.py --data runs/crew_steps/seq --out runs/crew_steps/steps.pt --val-takes 1,8,13,20,28,33
+python tools/build_sequences.py --dataset runs/crew_train --out runs/crew_steps/seq50 --rack-normalize --open-case-views --purity 0.5
+python train/train_lstm.py --data runs/crew_steps/seq50 --out runs/crew_steps/steps.pt --val-takes 1,8,13,20,28,33
 python tools/promote_model.py runs/crew_steps/steps.pt
 python tools/evaluate_system.py runs/crew_train --out runs/crew_steps/score_all.json --no-speed
 ```
+
+Sets 2 and 3: `--val-takes 3,6,12,16,24,29` and `2,5,14,17,25,31`.
 
 ## Which skeleton the decisions should read, 23 December 2026
 

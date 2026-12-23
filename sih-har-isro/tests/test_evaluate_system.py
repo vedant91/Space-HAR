@@ -58,10 +58,12 @@ def test_a_wrong_order_take_counts_every_step_confirmed_before_it_began(monkeypa
         def feed_prediction(self, step, confidence, entropy):
             if step:
                 self.on_step_completed(D(step_id=step))
+            else:
+                self.on_step_skipped(*next(alarm))
 
         def get_status_summary(self):
             return {"experiment_complete": True}
-    said = iter([1, 0, 0, 3])
+    said, alarm = iter([1, 0, 0, 3]), iter([(3, 6), (3, 1)])      # the first alarm is true, the second is not
     monkeypatch.setattr(evaluate_real, "LSTMRunner", lambda path: D(
         contract={"rack_normalized": True, "feature_layout": "x", "sample_every": 3},
         reader=D(reset=lambda: None), predict=lambda x: (next(said), 1.0, 0.0)))
@@ -70,6 +72,7 @@ def test_a_wrong_order_take_counts_every_step_confirmed_before_it_began(monkeypa
     monkeypatch.setattr(pipeline.state_machine, "ExperimentStateMachine", Machine)
     got = es.activity(np.zeros((40, 1)), None, None, labels, 10.0)
     assert got["procedure_false"] == (1, 2)
+    assert got["order_alarm"] == got["order_false"] == (1, 1)
     assert got["procedure_complete"] == (0, 0)     # not an eight-step procedure: it is not scored as one
 
 

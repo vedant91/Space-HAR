@@ -25,7 +25,7 @@ def test_offline_guidelines_are_conservative(tmp_path):
 
     def observe(label, box):
         nonlocal t
-        for _ in range(12):
+        for _ in range(16):
             t += .1
             verifier.track(t, [box], pose, (100, 100))
             verifier.observe(label, .99, .1, t, [box])

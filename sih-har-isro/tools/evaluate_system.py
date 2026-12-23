@@ -48,6 +48,8 @@ METRICS = {
     "activity_accuracy": ("Activity windows right (chance 0.125)", 0.90, True),
     "procedure_complete": ("Eight-step procedures completed", 0.90, True),
     "procedure_false": ("Procedure steps confirmed before they began", 0.01, False),
+    "order_alarm": ("Procedures out of order that raise an alarm", 0.95, True),
+    "order_false": ("Procedures with a false order alarm", 0.05, False),
     "pick_recall": ("Picks within 1.5 s", 0.95, True),
     "move_recall": ("Moves confirmed", 0.95, True),
     "place_recall": ("Observable places confirmed", 0.95, True),
@@ -110,8 +112,11 @@ def activity(poses, dets, wh, labels, fps, model=MODEL) -> dict:
     stamps = np.arange(len(feats)) / fps
     scored = [(runner.predict(x)[0], y) for x, y in windows(feats, labels, stride=1, sample_every=contract["sample_every"], timestamps=stamps)]
     runner.reader.reset()
-    machine, begun, false = ExperimentStateMachine(), set(), []
+    machine, begun, false, alarms = ExperimentStateMachine(), set(), [], []
     machine.on_step_completed = lambda rec: false.append(rec.step_id not in begun)
+    # an alarm is true when a later step has begun and the expected one has not
+    machine.on_step_skipped = machine.on_out_of_sequence = lambda expected, seen: alarms.append(
+        seen > expected and seen in begun and expected not in begun)
     live = windows(feats, None, stride=1, purity=0.0, sample_every=contract["sample_every"], timestamps=stamps)
     for k, (x, _) in enumerate(live):
         seconds = (k + len(x) - 1) * contract["sample_every"] / FPS     # when this window's last sample was taken
@@ -121,7 +126,9 @@ def activity(poses, dets, wh, labels, fps, model=MODEL) -> dict:
     in_order = bool(np.all(np.diff(labels) >= 0)) and set(labels.tolist()) == set(range(1, 9))   # else it must not complete
     return {"activity_accuracy": (sum(int(p) == int(y) for p, y in scored), len(scored)),
             "procedure_complete": (int(machine.get_status_summary()["experiment_complete"]), 1) if in_order else (0, 0),
-            "procedure_false": (int(sum(false)), max(len(false), 1))}
+            "procedure_false": (int(sum(false)), max(len(false), 1)),
+            "order_alarm": (0, 0) if in_order else (int(any(alarms)), 1),
+            "order_false": (int(not all(alarms)), 1)}
 
 
 def carries(row) -> dict:

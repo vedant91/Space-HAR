@@ -19,6 +19,7 @@ EXPERIMENT_STEPS = [
         "duration_hint_sec": 5,
         "required_objects": ["main_box"],
         "voice_cue": "Step 1: Approach the main box.",
+        "implied_by_next": True,     # nobody opens the box from afar: opening it is proof enough
     },
     {
         "id": 2,
@@ -215,10 +216,15 @@ NUM_STEPS = len(EXPERIMENT_STEPS) + 1  # +1 for "idle/unknown"
 # Counted in SAMPLES, not camera frames: the pipeline feeds the state machine
 # once per sample on the 100 ms clock. 5 samples = 0.5 s, the same wall-clock
 # debounce the old 15 frames @ 30 fps gave. Worst-case deviation-alert
-# latency: 3.0 s window turnover + 0.5 s debounce + up to one camera frame
+# latency: 3.0 s window turnover + 1.5 s of STEP_ALARM_FRAMES + up to one camera frame
 # before the grid sample is emitted (~67 ms at 15 fps) + that frame's
-# processing (~66 ms) = ~3.6 s (was ~1.5 s with a 1 s window).
+# processing (~66 ms) = ~4.6 s.
 STEP_CONFIRM_FRAMES = 5     # Consecutive samples needed to confirm a step
+# Sure samples in a row (1.5 s) of another step than the expected one before the
+# procedure counts as out of order. Where one step passes into the next the model
+# reads something else for up to a second; 12 to 18 gave no false alarm on unseen takes
+# (docs/bas-perception.md, "Naming the step").
+STEP_ALARM_FRAMES = 15
 STEP_CONFIDENCE_THRESHOLD = 0.65
 
 # Shannon entropy (nats) of the LSTM's full softmax, gating feed_prediction()

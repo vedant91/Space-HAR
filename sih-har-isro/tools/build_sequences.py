@@ -408,8 +408,7 @@ def build(dataset_dir: str, out_dir: str, pose_source: str = "mediapipe",
     for d in (out_train, out_test):
         d.mkdir(parents=True, exist_ok=True)
 
-    bucket = {"train": {"x": [], "y": [], "g": []},
-              "holdout": {"x": [], "y": [], "g": []}}
+    bucket = {split: {"x": [], "y": [], "t": [], "g": []} for split in ("train", "holdout")}
     report: List[dict] = []
     run_detector = None
     project_id = None
@@ -456,18 +455,22 @@ def build(dataset_dir: str, out_dir: str, pose_source: str = "mediapipe",
         # Rendered frame i was captured at i / fps; the window resamples that
         # onto the same sample_every / FPS clock the live pipeline uses.
         stamps = np.arange(n) / float(meta.get("fps", FPS))
-        xs, ys = stack_windows(feats, labels[:n], stride=stride, purity=purity,
-                               sample_every=sample_every, timestamps=stamps)
+        cut = dict(stride=stride, purity=purity, sample_every=sample_every, timestamps=stamps)
+        xs, ys = stack_windows(feats, labels[:n], **cut)
+        # the label of every sample, windowed like the features: where one step passes
+        # into the next a window shows both, and training may say so
+        ts = stack_windows(labels[:n, None].astype(np.float32), labels[:n], **cut)[0][..., 0].astype(np.int64)
         split = "holdout" if tag in holdout_tags else "train"
         if open_case_views and split == "train":
             payload = json.loads((cam_dir / "payload.json").read_text(encoding="utf-8"))
             views = into_open_case(dets[:n], payload, labels[:n], wh, meta["resolution"])
             more = stack_windows(take_features(poses[:n], views, wh, rack_normalize, layout), labels[:n],
-                                 stride=stride, purity=purity, sample_every=sample_every, timestamps=stamps)
-            xs, ys = np.concatenate([xs, more[0]]), np.concatenate([ys, more[1]])
+                                 **cut)
+            xs, ys, ts = np.concatenate([xs, more[0]]), np.concatenate([ys, more[1]]), np.concatenate([ts, ts])
         if len(xs):
             bucket[split]["x"].append(xs)
             bucket[split]["y"].append(ys)
+            bucket[split]["t"].append(ts)
             bucket[split]["g"].append(np.full(len(xs), meta["index"], dtype=np.int64))
 
         row = {"take": take_dir.name, "index": meta["index"], "tag": tag,
@@ -517,6 +520,7 @@ def build(dataset_dir: str, out_dir: str, pose_source: str = "mediapipe",
         g = np.concatenate(bucket[split]["g"])
         np.save(target / "X_sequences.npy", X)
         np.save(target / "y_labels.npy", y)
+        np.save(target / "y_samples.npy", np.concatenate(bucket[split]["t"]))
         np.save(target / "groups.npy", g)
         meta_out = {
             "total_windows": int(len(X)),
