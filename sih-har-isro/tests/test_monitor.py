@@ -112,10 +112,11 @@ def test_the_page_gets_frames_and_state(make):
     assert kind == STATE and json.loads(first)["phase"] == "loading" and [s["name"] for s in json.loads(first)["steps"]] == ["Open the box", "Close the box"]
     m.frame(np.full((72, 128, 3), 90, np.uint8), 1.25)
     m.put_nowait(("step_skipped", 1))
-    m.show(phase="live", rate=np.float32(12.5))
+    m.show(phase="live", rate=np.float32(12.5), t=3.25)
     kind, frame = next(stream)
     assert kind == FRAME and struct.unpack("<d", frame[:8]) == (1.25,) and cv2.imdecode(np.frombuffer(frame[8:], np.uint8), 1).shape == (72, 128, 3)
     state = json.loads(next(stream)[1])
+    assert state["clock"] == 2                            # a camera's times start anywhere, the clock at 0
     assert state["phase"] == "live" and state["rate"] == 12.5 and state["events"][0]["kind"] == "step_skipped"
 
 

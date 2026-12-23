@@ -72,7 +72,7 @@ class Viewer:
 class Monitor:
     def __init__(self, port=8321, share=False, quality=82):
         self.quality, self.share = quality, share
-        self._viewers, self._lock, self._last_frame = [], threading.Lock(), None
+        self._viewers, self._lock, self._last_frame, self._first = [], threading.Lock(), None, None
         self._state, self._events, self._numbers = {"phase": "loading"}, deque(maxlen=40), count(1)
         self._orders, self._pipeline, self._files, self._meshes = queue.Queue(), None, tempfile.TemporaryDirectory(prefix="monitor-"), {}
         handler = type("Handler", (Handler,), {"monitor": self})
@@ -107,12 +107,16 @@ class Monitor:
 
     def frame(self, bgr, t):
         """One video frame, at its capture time in seconds."""
+        if self._first is None:
+            self._first = t
         ok, jpeg = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, self.quality])
         if ok:
             self._last_frame = self._send(FRAME, struct.pack("<d", t) + jpeg.tobytes())
 
     def show(self, **state):
-        """Replace these parts of the picture the pages have, and send all of it."""
+        """Replace these parts of the picture the pages have, and send all of it. t: time of the frame it is about."""
+        if "t" in state and self._first is not None:
+            state["clock"] = state["t"] - self._first     # since the run began; a camera's clock starts anywhere
         self._state = {**self._state, **state, "events": list(self._events)}
         self._send(STATE, self._state_bytes())
 
@@ -121,7 +125,7 @@ class Monitor:
 
     def begin(self, title, steps, source):
         """A new run is being loaded. source: name of the video, None for the camera."""
-        self._last_frame = None
+        self._last_frame = self._first = None
         self._events.clear()
         self._state = {"phase": "loading", "run": next(self._numbers), "title": title, "source": source,
                        "steps": [{"id": s["id"], "name": s["name"], "number": s.get("number", s["id"]), "status": "PENDING"} for s in steps]}

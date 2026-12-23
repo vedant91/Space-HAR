@@ -276,7 +276,7 @@ function write() {
   const live = state.phase === "live", over = ["ended", "error"].includes(state.phase);
   put($("title"), state.title || "Experiment monitor");
   document.title = state.title || "Experiment monitor";
-  put($("clock"), minutes(status?.elapsed_sec ?? 0));
+  put($("clock"), minutes(state.clock ?? 0));
   put($("message"), !link ? "Connecting to the monitor" : state.phase === "loading" ? "Loading the models"
     : state.phase === "ended" ? "The video has ended" : state.phase === "error" ? state.error ?? "Monitoring stopped" : !frames.length && !shown ? "Waiting for the first picture" : "");
   for (const id of ["again", "open", "camera"]) $(id).disabled = !link || state.phase === "loading";
