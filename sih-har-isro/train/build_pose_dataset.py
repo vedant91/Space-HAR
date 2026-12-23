@@ -1,6 +1,5 @@
 """
-Images and joint labels for the body detector that runs where Apple Vision does
-not exist (train/train_pose.py).
+Images and joint labels to train our YOLO26 for people and joints (train/train_yolo_pose.py).
 
     python train/build_pose_dataset.py --out runs/pose_data --holdout wa_1 wa_4 \\
         --video clip.mp4:3 --video dataset/nasa_iss/talk.mp4:8 --renders runs/crew_train:12 --synthetic 3000
@@ -10,8 +9,9 @@ teachers:
 
   video       every n-th frame, labelled by Apple Vision looking at it 13 ways
               (shrunk, turned) and keeping only joints that several views agree
-              on. A joint with little support is marked unsure, a frame with a
-              doubtful person is dropped. macOS only.
+              on. Our YOLO26 so far has a say in where they are. A joint with
+              little support is marked unsure, a frame with a doubtful person
+              is dropped. macOS only.
   renders     takes of blender/render_dataset.py, every n-th frame. Joints are exact.
   synthetic   our own 3D body (pipeline/body3d.py) in sampled poses, any roll,
               often cut off by the frame, over training frames that show
@@ -19,7 +19,7 @@ teachers:
               seen from above, facing the camera, a case before the legs or a
               box in the hands. Three in ten fill the frame, from any side.
 
-Clips named in --holdout go to the `val` split. Labels are one line per person: 0, box centre and
+Clips named in --holdout and takes named in --hold-takes go to the `val` split. Labels are one line per person: 0, box centre and
 size, then the 17 COCO joints as x, y (relative to the image) and 0 absent, 1 hidden, 2 visible or
 3 unsure, which training leaves out: silence there would teach the network the teacher's blind spots.
 """
@@ -37,7 +37,7 @@ sys.path.insert(0, str(ROOT))
 from pipeline import vision_pose  # noqa: E402
 from pipeline.body3d import BONES, mesh, render_mesh  # noqa: E402
 from pipeline.body_view import MP33  # noqa: E402
-from pipeline.crop_pose import PersonFinder  # noqa: E402
+from pipeline.yolo_pose import YoloPose  # noqa: E402
 from train.train_body_lifter import rot, sample_poses  # noqa: E402
 
 VIEWS = ((1.4, 0), (1.4, -30), (1.4, 30), *vision_pose.SIDEWAYS_VIEWS, (2.4, 0), (1.4, -135), (1.4, 135))      # and the plain frame
@@ -49,6 +49,19 @@ def flags(p, votes):
     18 of 19 for spacesuit hips; with a fifth it was 33 of 43 hips. Nearly unsupported joints were out of sight, 219 to 10."""
     support = p[:, 2] * votes
     return np.where((p[:, 2] >= .35) & (support >= 1.5), 2, np.where(support >= .25, 3, 0))
+
+
+def settle(p, second):
+    """Apple's joints p (17x3 with flags) after a second opinion: `second` are the people our YOLO26 fused from its views.
+    Its places are the more exact ones and count where the two agree; where they do not, the joint is unsure. On the
+    suits of dataset/body_benchmark.json that taught 241 joints instead of 207, as many of them right (86%, before 85%)."""
+    q = next((q for q, _ in second if vision_pose.same_person(p, q)), None)
+    if q is None:
+        return p
+    near = np.linalg.norm(p[:, :2] - q[:, :2], axis=1) < .08 * vision_pose.body_size(p)
+    seen = np.where(p[:, 2] == 2, near & (q[:, 2] >= .25), q[:, 2] >= .6)
+    absent = (p[:, 2] == 0) & (q[:, 2] < .25)
+    return np.c_[np.where(seen[:, None], q[:, :2], p[:, :2]), np.where(seen, 2, np.where(absent, 0, 3))] * ~absent[:, None]
 
 
 def write(out, split, name, bgr, people):
@@ -71,7 +84,7 @@ def write(out, split, name, bgr, people):
 
 
 def from_video(path, stride, out, split):
-    eyes, finder, cap = vision_pose.VisionPose(), PersonFinder("cpu"), cv2.VideoCapture(str(path))
+    eyes, own, cap = vision_pose.VisionPose(), YoloPose(), cv2.VideoCapture(str(path))
     if not cap.isOpened():
         raise SystemExit(f"cannot open {path}")
     kept = empty = doubtful = i = 0
@@ -94,16 +107,18 @@ def from_video(path, stride, out, split):
         if weak > 0:
             doubtful += 1
         elif people:
-            write(out, split, f"{name}_{i:05d}", bgr, people)
+            second = vision_pose.fuse([own.look(bgr)] + own.looks(bgr, VIEWS[:3]))
+            write(out, split, f"{name}_{i:05d}", bgr, [settle(p, second) for p in people])
             kept += 1
-        elif not found and not len(finder(bgr, .05)):      # a second opinion: hands and faces alone are nobody to Vision
+        elif not found and not len(own.model.predict(bgr, conf=.05, verbose=False, device=own.device)[0].boxes):      # a second opinion: hands and faces alone are nobody to Vision
             empty += 1
             if split == "train":
                 cv2.imwrite(str(out / "empty" / f"{name}_{i:05d}.jpg"), bgr)
     print(f"{path.name}: {kept} labelled, {empty} empty, {doubtful} doubtful frames dropped ({split})", flush=True)
 
 
-def from_renders(folder, stride, out):
+def from_renders(folder, stride, out, held=()):
+    """`held`: numbers of the takes that go to the validation split."""
     made = 0
     for take in sorted(folder.glob("take_*/meta.json")):   # written last, so the take is complete
         meta = json.loads(take.read_text())
@@ -118,7 +133,8 @@ def from_renders(folder, stride, out):
                 p = np.c_[poses[i, :, :2] * bgr.shape[1::-1], 1. + (poses[i, :, 3] > .5)]
                 inside = (p[:, :2] >= 0).all(1) & (p[:, :2] < bgr.shape[1::-1]).all(1)
                 if (inside & (p[:, 2] == 2))[5:].sum() >= 4:
-                    write(out, "train", f"render-{folder.name}-{take.parent.name}-{camera}_{i:05d}", bgr, [p])
+                    split = "val" if meta["index"] in held else "train"
+                    write(out, split, f"render-{folder.name}-{take.parent.name}-{camera}_{i:05d}", bgr, [p])
                     made += 1
     print(f"{folder}: {made} rendered frames", flush=True)
 
@@ -233,6 +249,7 @@ if __name__ == "__main__":
     ap.add_argument("--video", action="append", default=[], metavar="PATH:EVERY_NTH_FRAME")
     ap.add_argument("--holdout", nargs="*", default=[], help="file stems of clips kept for validation")
     ap.add_argument("--renders", action="append", default=[], metavar="FOLDER:EVERY_NTH_FRAME")
+    ap.add_argument("--hold-takes", nargs="*", type=int, default=[], help="numbers of rendered takes kept for validation")
     ap.add_argument("--synthetic", type=int, default=0)
     ap.add_argument("--seed", type=int, default=0)
     a = ap.parse_args()
@@ -247,6 +264,6 @@ if __name__ == "__main__":
         from_video(video, stride, a.out, "val" if video.stem in a.holdout else "train")
     for spec in a.renders:
         folder, stride = spec.rsplit(":", 1)
-        from_renders(Path(folder), int(stride), a.out)
+        from_renders(Path(folder), int(stride), a.out, a.hold_takes)
     if a.synthetic:
         synthetic(a.synthetic, a.out, a.seed)

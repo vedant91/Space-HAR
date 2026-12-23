@@ -126,12 +126,6 @@ class Person:
         """17x3 joints as of the last sighting, however long ago that was."""
         return np.c_[self.xy, self.visible(self.last)]
 
-    def box(self):
-        """x0, y0, x1, y1 around those joints, with the margin train/build_pose_dataset.py gives a person."""
-        q = self.xy[self.visible(self.last)]
-        lo, hi = q.min(0), q.max(0)
-        return np.r_[lo, hi] + .12 * (hi - lo).max() * np.array([-1, -1, 1, 1])
-
     def solve(self, lifter, t):
         """Steady the image joints, then rebuild the 3D body from them."""
         xy, seen = self.flat(self.xy / self.width, t) * self.width, self.visible(t)
@@ -170,22 +164,20 @@ class Person:
 
 class BodyView:
     def __init__(self, outfit: str = "auto", eyes=None):
-        """eyes: a vision_pose.Eyes. By default Apple Vision helped by our own network; one works without the other."""
+        """eyes: a vision_pose.Eyes. By default our YOLO26, or Apple Vision alone where its weights do not load."""
         if outfit not in ("auto", "crew", "suit"):
             raise ValueError(f"unknown outfit {outfit!r}")
-        self.wanted, self.helper = outfit, None
         if eyes is None:
             try:
-                from pipeline.crop_pose import CropPose
-                eyes = CropPose()
+                from pipeline.yolo_pose import YoloPose
+                eyes = YoloPose()
             except Exception as exc:                      # missing or unreadable weights
                 if not vision_pose.AVAILABLE:
                     raise
-                logger.warning("Apple Vision finds the bodies alone, our joint network did not load (%s: %s).", type(exc).__name__, exc)
-            if vision_pose.AVAILABLE:
-                self.helper, eyes = eyes, vision_pose.VisionPose()
-        self.eyes, self.lifter = eyes, Lifter()
-        self._pool, self._job, self._slow = ThreadPoolExecutor(3), None, False       # the search, its helper, the painting
+                logger.warning("Apple Vision finds the bodies alone, our own network did not load (%s: %s).", type(exc).__name__, exc)
+                eyes = vision_pose.VisionPose()
+        self.wanted, self.eyes, self.lifter = outfit, eyes, Lifter()
+        self._pool, self._job, self._slow = ThreadPoolExecutor(2), None, False       # the search and the painting
         self.reset()
 
     def reset(self):
@@ -238,39 +230,31 @@ class BodyView:
     # ── find and follow ──────────────────────────────────────────────────
 
     def _look(self, bgr):
-        """Everyone in this frame. The plain frame is mostly enough. Shrunk and turned copies are searched too, and
-        our own network gets a vote, when someone we follow is weak or missing, now and then in an empty room, and
-        every tenth frame for newcomers. Returns the people, what the eyes themselves saw in each view, and what our
-        network saw if it was asked."""
+        """Everyone in this frame, and what was seen in each view of it. The plain frame is mostly enough. Shrunk and
+        turned copies are searched too when someone we follow is weak or missing, now and then in an empty room, and
+        every tenth frame for newcomers."""
         good = lambda views: [p for p, votes in vision_pose.fuse(views)
                               if trusted(p)[5:].sum() >= 4 and (votes > 1 or p[5:, 2].sum() >= 3)]
-        known = [q.box() for q in self.people]
-        plain = self.eyes.look(bgr, known=known)
-        found = good([plain])
+        views = [self.eyes.look(bgr)]
+        found = good(views)
         strong = [p for p in found if (p[5:13, 2] >= .5).sum() >= 5]
         near = [[vision_pose.same_person(q.last_seen(), p, reach=.35) for p in strong] for q in self.people]
         held = min(sum(map(any, near)), sum(map(any, zip(*near))))         # one person seen twice does not make two
         if held >= len(self.people) and self.frame % (10 if strong else 5):
-            return found, [plain], []
-        ours = self._pool.submit(self.helper.look, bgr, known=known) if self.helper else None
-        views = [plain] + self.eyes.looks(bgr, [(1.4, self.turn + a) for a in (0, -30, 30)])
-        ours = [ours.result()] if ours else []
-        if not good(views):
+            return found, views
+        views += self.eyes.looks(bgr, [(1.4, self.turn + a) for a in (0, -30, 30)])
+        found = good(views)
+        if not found:
             views = self.eyes.looks(bgr, vision_pose.SIDEWAYS_VIEWS)
-        return good(views + ours), views, sum(ours, [])
+            found = good(views)
+        return found, views
 
-    def _witnessed(self, bgr, p, views, ours):
-        """Turned views find people in solar panels and coastlines. So our own network looks again, and must put this
-        person where Apple Vision has just seen them: on labelled frames the two were within a tenth of the body's size
-        for 82 of 89 real people and for none of 57 made-up ones. Its word alone counts too if it saw a head both times:
-        it did for 89 of 91 people, and for none of the large hands it also takes for bodies. Its person finder knows
-        people the right way up, so for others the frame is turned."""
-        again = (self.helper or self.eyes).look(bgr, 1.2, 90 * round(lean(p) / 90))
-        if self.helper is None:
-            views, ours = [], sum(views, [])
-        apple, head = [q for q, _ in vision_pose.fuse(views)], lambda q: q[:5, 2].max() >= .7
-        return any(vision_pose.same_person(p, a) and vision_pose.same_person(a, b, reach=.1)
-                   for b in again for a in apple + [q for q in ours if head(q) and head(b)])
+    def _witnessed(self, bgr, p, views):
+        """Solar panels, coastlines and large hands can pass for bodies. So everybody is looked at again, larger and the
+        right way up, and must be in the same place with a head to be seen both times."""
+        head = lambda q: q[:5, 2].max() >= .7
+        return any(head(a) and head(b) and vision_pose.same_person(p, a) and vision_pose.same_person(a, b, reach=.1)
+                   for b in self.eyes.look(bgr, 1.2, 90 * round(lean(p) / 90)) for a in sum(views, []))
 
     def _advance(self, bgr, t):
         last, self._last = self._last, cv2.resize(bgr, (32, 18), interpolation=cv2.INTER_AREA)
@@ -280,7 +264,7 @@ class BodyView:
         hold = HOLD_S if self.t is None else max(HOLD_S, min(HOLD_LOOKS * (t - self.t), .9 * STALE_S))
         for person in self.people:
             person.hold = hold
-        found, views, ours = self._look(bgr)
+        found, views = self._look(bgr)
         pairs = []
         for i, person in enumerate(self.people):
             ref = person.last_seen()
@@ -294,11 +278,11 @@ class BodyView:
                 person = self.people[i]
                 person.observe(found[j], t)
                 used.add(i), taken.add(j)
-                if (person.sure < 2 or t - person.sure_at > CHECK_S) and self._witnessed(bgr, found[j], views, ours):
+                if (person.sure < 2 or t - person.sure_at > CHECK_S) and self._witnessed(bgr, found[j], views):
                     person.sure, person.sure_at = person.sure + 1, t
         for p in (p for j, p in enumerate(found) if j not in taken):
             twin = any(vision_pose.same_person(q.last_seen(), p) for q in self.people)     # a second skeleton on someone we have
-            if len(self.people) < MAX_PEOPLE and not twin and self._witnessed(bgr, p, views, ours):
+            if len(self.people) < MAX_PEOPLE and not twin and self._witnessed(bgr, p, views):
                 self.people.append(Person(bgr.shape[1]))
                 self.people[-1].observe(p, t)
                 self.people[-1].sure, self.people[-1].sure_at = 1, t

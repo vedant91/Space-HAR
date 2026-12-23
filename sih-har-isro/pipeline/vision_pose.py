@@ -9,7 +9,7 @@ sideways, so a frame can also be shown to it shrunk and turned; the answers are
 mapped back and fused joint by joint, keeping the spot most views agree on.
 
 Joints are COCO-17 rows of (x, y, confidence) in pixels of the given image.
-`AVAILABLE` is False off macOS; pipeline/crop_pose.py takes over there.
+`AVAILABLE` is False off macOS; pipeline/yolo_pose.py does not need it.
 """
 from __future__ import annotations
 
@@ -92,14 +92,13 @@ def fuse(views, spread=0.06):
 
 
 class Eyes:
-    """Something that finds people. Subclasses give `_detect(bgr, known)` -> [17x3 joints]."""
+    """Something that finds people. Subclasses give `_detect(bgr)` -> [17x3 joints]."""
 
-    def look(self, bgr, shrink=None, degrees=0, known=()):
-        """People in the frame as it is, or shown to the detector shrunk and turned. Joints in frame pixels.
-        known: boxes (x0, y0, x1, y1) where somebody was a moment ago; only the frame as it is makes use of them."""
+    def look(self, bgr, shrink=None, degrees=0):
+        """People in the frame as it is, or shown to the detector shrunk and turned. Joints in frame pixels."""
         h, w = bgr.shape[:2]
         if shrink is None:
-            people = self._detect(bgr, known)
+            people = self._detect(bgr)
         else:
             k = VIEW_SIZE / (max(h, w) * shrink)
             M = cv2.getRotationMatrix2D((w / 2, h / 2), degrees, k)
@@ -161,7 +160,7 @@ class VisionPose(Eyes):
                 found.append(k)
         return found
 
-    def _detect(self, bgr, known=()):
+    def _detect(self, bgr):
         request = Vision.VNDetectHumanBodyPoseRequest.alloc().init()       # one per call, for looks()
         return self._points(request, Vision.VNHumanBodyPoseObservationJointsGroupNameAll, BODY_KEYS, bgr)
 

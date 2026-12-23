@@ -22,6 +22,7 @@ from pipeline.vision_pose import Eyes, body_size, fuse
 
 SIZE = (1280, 720)
 BLANK = np.zeros((720, 1280, 3), np.uint8)
+MIRROR = [0, 2, 1, 4, 3, 6, 5, 8, 7, 10, 9, 12, 11, 14, 13, 16, 15]           # a doll without a face may be read as facing away
 
 
 def person(x=640, y=330, k=300, yaw=0.0):
@@ -38,7 +39,7 @@ class FakeEyes(Eyes):
     def __init__(self, *people):
         self.now = list(people)
 
-    def look(self, bgr, shrink=None, degrees=0, known=()):
+    def look(self, bgr, shrink=None, degrees=0):
         turn = cv2.getRotationMatrix2D((0, 0), degrees, 1)[:, :2]
         x, y = np.array([turn @ (p[[L_HIP, R_HIP], :2] - p[[L_SH, R_SH], :2]).mean(0) for p in self.now]).reshape(-1, 2).T
         return [p.copy() for p, upright in zip(self.now, y > abs(x)) if upright or not self.upright_only]
@@ -181,19 +182,16 @@ def test_joints_stay_where_they_are_seen_while_they_move():
     assert np.linalg.norm(who.flat.x * who.width - v.eyes.now[0][:, :2], axis=1).max() < 19                 # under one frame behind
 
 
-@pytest.mark.parametrize("network_too", [True, False])
 @pytest.mark.parametrize("degrees", [90, 180, -90])
-def test_someone_sideways_or_upside_down_is_found(degrees, network_too, monkeypatch):
+def test_someone_sideways_or_upside_down_is_found(degrees, monkeypatch):
     """A detector that knows upright people only has to get the frame turned the right way."""
     p, a = person()[0], np.radians(degrees)
     p[:, :2] = (p[:, :2] - (640, 360)) @ np.array([[np.cos(a), np.sin(a)], [-np.sin(a), np.cos(a)]]) * .8 + (640, 360)
     v = view_of()
-    v.eyes.now, v.helper = [p], FakeEyes(p)
-    v.eyes.upright_only, v.helper.upright_only = True, network_too
+    v.eyes.now, v.eyes.upright_only = [p], True
     for i in range(3, 12):
         v.update(BLANK, i / 25)
     np.testing.assert_allclose(v.shown()[0].joints[5:17, :2], p[5:, :2], atol=2)
-    v.helper.now = []
     monkeypatch.setattr(vision_pose, "SIDEWAYS_VIEWS", ())                 # from now on the views follow the body
     for i in range(12, 30):
         v.update(BLANK, i / 25)
@@ -213,73 +211,40 @@ def test_a_weak_neighbour_is_searched_for():
     """The plain view shows one of two people who are close together. The other needs the shrunk views in every frame."""
     a, b = person(x=580)[0], person(x=700)[0]
     v = view_of(a, b)
-    v.eyes.look = lambda bgr, shrink=None, degrees=0, known=(): [a.copy()] + [b.copy()] * (shrink is not None)
+    v.eyes.look = lambda bgr, shrink=None, degrees=0: [a.copy()] + [b.copy()] * (shrink is not None)
     for i in range(3, 60):
         v.update(BLANK, i / 8)                             # as slow as a busy machine
         assert len(v.shown()) == 2
 
 
-def test_the_search_is_told_where_somebody_was():
+def test_a_newcomer_is_looked_at_twice():
     p, _ = person()
-    v = view_of(p)
-    v.eyes.look = lambda bgr, shrink=None, degrees=0, known=(): [p.copy() for b in known if (b[:2] < p[5:, :2]).all() and (b[2:] > p[5:, :2]).all()]
-    for i in range(3, 40):
-        v.update(BLANK, i / 25)
-    assert v.shown()
-
-
-def test_whoever_looks_alone_looks_twice():
-    p, _ = person()
-    for again in (True, False):
+    near, headless = p + (.12 * body_size(p), 0, 0), np.r_[np.zeros((5, 3)), p[5:]]           # headless: what large hands look like to it
+    for first, second, shown in ((p, p, True), (p, None, False), (p, near, False), (headless, p, False), (p, headless, False)):
         v = view_of()
-        v.eyes.look = lambda bgr, shrink=None, degrees=0, known=(): [p.copy()] * (again or shrink is None)
+        v.eyes.look = lambda bgr, shrink=None, degrees=0: [q.copy() for q in (first if shrink != 1.2 else second,) if q is not None]
         for i in range(3, 25):
             v.update(BLANK, i / 25)
-        assert bool(v.shown()) == again
+        assert bool(v.shown()) == shown
 
 
-def test_a_new_body_needs_our_networks_consent_but_a_followed_one_does_not():
+def test_a_followed_body_is_confirmed_again_and_again():
     p, _ = person()
-    for apple, ours, before, shown in ((1, 1, 0, 1), (1, 0, 0, 0), (0, 1, 0, 1), (1, 0, 1, 1), (0, 1, 1, 1), (0, 0, 1, 0)):
-        v = view_of(*[p] * before)
-        v.eyes.now, v.helper = [p] * apple, FakeEyes(*[p] * ours)
-        for i in range(3, 25):
-            v.update(BLANK, i / 25)
-        assert len(v.shown()) == shown, (apple, ours, before)
-    headless = np.r_[np.zeros((5, 3)), p[5:]]             # what our network makes of large hands
-    for apple, helper in (((), FakeEyes(headless)), ((headless,), None), ((headless,), FakeEyes(headless))):
-        v = view_of()
-        v.eyes.now, v.helper = list(apple), helper
-        for i in range(3, 25):
-            v.update(BLANK, i / 25)
-        assert bool(v.shown()) == bool(apple and helper)                  # both together are believed
-    near = p + (.12 * body_size(p), 0, 0)
-    for apple, first, second in (((p,), [], [near]), ((), [p], [headless]), ((), [headless], [p])):         # not the same place; a head only once
-        v = view_of()
-        v.eyes.now, v.helper = list(apple), FakeEyes()
-        v.helper.look = lambda bgr, shrink=None, degrees=0, known=(): [q.copy() for q in (first if shrink is None else second)]
-        for i in range(3, 25):
-            v.update(BLANK, i / 25)
-        assert not v.shown()
-
-
-def test_an_accidental_agreement_is_not_enough():
-    p, _ = person()
-    v = view_of()
-    v.eyes.now, v.helper = [p], FakeEyes(p)
-    for i in range(3, 25):
-        v.update(BLANK, i / 25)
-        v.helper.now = []                                 # they agreed in one frame, and never again
-        assert not v.shown()
-    v = view_of(p)
-    v.helper = FakeEyes(p)
+    v, ghost = view_of(), False
+    v.eyes.look = lambda bgr, shrink=None, degrees=0: [p.copy()] * (shrink != 1.2 or not ghost)
     for i in range(3, 40):
         v.update(BLANK, i / 5)
-        assert v.shown()                                  # confirmed again every second
-    v.helper.now = []
+        assert bool(v.shown()) == (i >= 5)
+    ghost = True
     for i in range(40, 40 + int(5 * (body_view.CHECK_S + body_view.DOUBT_S))):
         v.update(BLANK, i / 5)
-    assert not v.shown()                                  # Apple Vision alone goes on seeing a ghost
+    assert not v.shown()
+    v = view_of()
+    for i in range(3, 25):                                # confirmed by accident in one frame, and never again
+        ghost = i > 3
+        v.eyes.look = lambda bgr, shrink=None, degrees=0: [p.copy()] * (shrink != 1.2 or not ghost)
+        v.update(BLANK, i / 25)
+        assert not v.shown()
 
 
 def test_one_person_seen_twice_does_not_hide_a_loss():
@@ -299,11 +264,10 @@ def test_a_search_too_slow_to_be_shown_is_reported(caplog):
     assert not v.shown() and "longer than" in caplog.text
 
 
-def test_a_missing_person_finder_is_not_downloaded(monkeypatch, tmp_path):
-    from pipeline import crop_pose
-    monkeypatch.setattr(crop_pose, "MODELS", tmp_path)
+def test_missing_weights_are_not_downloaded(tmp_path):
+    from pipeline.yolo_pose import YoloPose
     with pytest.raises(FileNotFoundError):
-        crop_pose.PersonFinder("cpu")
+        YoloPose(tmp_path / "yolo26s-pose.pt")
 
 
 def test_the_body_is_gone_while_no_shoulder_is_seen():
@@ -320,7 +284,7 @@ def test_a_joint_outside_the_picture_is_not_seen():
     p, _ = person(y=600)
     assert (p[[L_KN, R_KN], 1] > 720).all()
     eyes = Eyes()
-    eyes._detect = lambda bgr, known: [p.copy()]
+    eyes._detect = lambda bgr: [p.copy()]
     out = eyes.look(BLANK)[0]
     assert not out[[L_KN, R_KN]].any() and out[L_SH, 2] > 0
 
@@ -469,7 +433,7 @@ def test_the_room_stays_upright_with_someone_far_away():
 
 def test_a_scene_cut_forgets_everyone():
     v = view_of(person()[0], frames=6)
-    v.helper = FakeEyes()                                 # Vision sees the same body in a wall of the new shot, our network does not
+    v.eyes.look = lambda bgr, shrink=None, degrees=0: [person()[0]] * (shrink is None)      # a wall of the new shot, until one looks again
     v.update(np.full((720, 1280, 3), 90, np.uint8), .24)
     assert not v.people
 
@@ -494,32 +458,23 @@ def test_apple_vision_finds_our_own_rendered_body():
     (p, _), frame, eyes = person(), rendered(), vision_pose.VisionPose()
     (joints, votes), = vision_pose.fuse([eyes.look(frame)] + eyes.looks(frame, [(1.4, 0), (1.4, -30), (1.4, 30)]))
     assert votes == 4
-    mirrored = p[[0, 2, 1, 4, 3, 6, 5, 8, 7, 10, 9, 12, 11, 14, 13, 16, 15]]       # a doll without a face may be read as facing away
-    off = min((np.linalg.norm(joints[5:, :2] - q[5:, :2], axis=1) for q in (p, mirrored)), key=np.median)
+    off = min((np.linalg.norm(joints[5:, :2] - q[5:, :2], axis=1) for q in (p, p[MIRROR])), key=np.median)
     assert (off < .1 * vision_pose.body_size(p)).sum() >= 10
 
 
-def test_crop_network_reads_a_peak_to_sub_cell_precision():
-    from pipeline.crop_pose import CROP, HEAT, PoseNet, peaks
-    import torch
-    heat, (yy, xx) = np.zeros((1, 17, HEAT, HEAT), np.float32), np.mgrid[:HEAT, :HEAT]
-    heat[0, 3] = np.exp(-((xx + .5 - 20.9) ** 2 + (yy + .5 - 41.1) ** 2) / 6.5)
-    np.testing.assert_allclose(peaks(heat)[0, 3, :2], np.array([20.9, 41.1]) * CROP / HEAT, atol=1)
-    assert PoseNet().eval()(torch.zeros(1, 3, CROP, CROP)).shape == (1, 17, HEAT, HEAT)
-
-
-def test_crop_network_gets_rgb_and_answers_in_frame_pixels():
-    from pipeline.crop_pose import CropPose
-    import torch
-    eyes, frame = CropPose.__new__(CropPose), BLANK.copy()
-    cv2.circle(frame, (700, 300), 12, (0, 0, 255), -1)
-    cv2.circle(frame, (600, 500), 12, (255, 0, 0), -1)
-    eyes.device, eyes.net = "cpu", lambda x: torch.nn.functional.avg_pool2d(x, 4)[:, [0] * 9 + [2] * 8]             # joints on the red and on the blue spot
-    a, head, b = (500, 200, 800, 700), (620, 210, 760, 330), (580, 270, 900, 800)
-    for found, known in (((a, head), ()), ((), (a,)), ((a, b), ()), ((a,), (b,))):         # their head again; lost; two boxes on one person
-        eyes.finder = lambda bgr, conf: np.array(found, np.float32).reshape(-1, 4)
-        joints, = eyes.look(frame, known=[np.array(k, float) for k in known])
-        np.testing.assert_allclose(joints[:, :2], [(700, 300)] * 9 + [(600, 500)] * 8, atol=3)
+def test_our_network_finds_a_body_at_any_angle():
+    """The shipped weights, in one look at our own drawing of a person. Ultralytics' find nobody here from 90 to 270 degrees."""
+    from pipeline.yolo_pose import WEIGHTS, YoloPose
+    if WEIGHTS.stat().st_size < 1e6:
+        pytest.skip("models/yolo26s_crew_pose.pt is a Git LFS pointer")
+    eyes, frame = YoloPose(), rendered()
+    p = person()[0]
+    for degrees, least in ((0, 11), (90, 7), (180, 7), (270, 7)):          # of 12 joints
+        M = cv2.getRotationMatrix2D((640, 360), degrees, 1)
+        q, = eyes.look(cv2.warpAffine(frame, M, SIZE))
+        want = p[:, :2] @ M[:, :2].T + M[:, 2]
+        right = [(np.linalg.norm(q[5:, :2] - w[5:], axis=1) < .1 * body_size(p)).sum() for w in (want, want[MIRROR])]
+        assert max(right) >= least, degrees
 
 
 def test_the_scorer_counts_misses_errors_and_surplus():
@@ -539,20 +494,25 @@ def test_the_scorer_counts_misses_errors_and_surplus():
     assert "dressed" not in compare((s,), {**label, "kind": "hands"})
 
 
-def test_training_never_shows_a_guess_as_seen():
-    from train.build_pose_dataset import covered, flags
-    from train.train_pose import target
-    import torch
+def test_training_labels_never_pass_off_a_guess_as_seen():
+    from train.build_pose_dataset import covered, flags, settle
     skin, depth = np.array([[0., 0], [900, 0], [0, 900]]), np.array([1., 1, 2])           # one large triangle, sloping away
     for faces in ([[0, 1, 2]], [[0, 2, 1]]):
         behind, under, before, beside, deep = covered(skin, depth, np.array(faces), np.array([[300., 10], [300, 10], [300, 10], [800, 800], [10, 800]]),
                                                       np.array([1.5, 1.1, .5, 1.5, 2.]))
         assert behind and not (under or before or beside or deep)
-    p = torch.tensor([[[5., 5, 2], [5, 5, 1], [5, 5, 0]]])
-    assert (target(p).amax((-1, -2)) > .5).tolist() == [[True, False, False]]
     one_view, two_views, none = .95 / 5, 1.8 / 5, .01      # vision_pose.fuse shares support among the views, here five
     assert flags(np.c_[np.zeros((3, 2)), [one_view, two_views, none]], 5).tolist() == [3, 2, 0]
     assert flags(np.array([[0, 0, .95]]), 1) == 3
+    p = person()[0]
+    apple, ours = np.c_[p[:, :2], np.full(17, 2.)], p + (2, 0, 0)
+    ours[L_WR, 0] += 60                                   # they disagree
+    ours[R_WR, 2] = .1                                    # ours does not see it
+    apple[[L_AN, R_AN], 2], ours[R_AN, 2] = 0, .1         # Apple sees neither ankle, ours one of them
+    q = settle(apple, [(ours, 4)])
+    assert q[[L_WR, R_WR, L_AN, R_AN], 2].tolist() == [3, 3, 2, 0] and (np.delete(q[:, 2], [L_WR, R_WR, R_AN]) == 2).all()
+    np.testing.assert_allclose(q[L_SH, :2], ours[L_SH, :2])                 # where they agree, ours is the more exact one
+    assert settle(apple, []) is apple
 
 
 def test_a_slow_machine_keeps_a_person_through_two_missed_searches():
@@ -574,9 +534,7 @@ def monitor(tiny_lstm_ckpt, monkeypatch):
     ckpt, made = tiny_lstm_ckpt("body.pt", feature_dim=143, feature_layout="pose132+obj11", sample_every=3, rack_normalized=True), []
 
     def make(viz_3d, eyes=None):
-        monkeypatch.setattr("pipeline.crop_pose.CropPose", lambda: eyes)
-        monkeypatch.setattr(vision_pose, "VisionPose", lambda: eyes)
-        monkeypatch.setattr(vision_pose, "AVAILABLE", True)
+        monkeypatch.setattr("pipeline.yolo_pose.YoloPose", lambda: eyes)
         made.append(HARPipeline(lstm_path=str(ckpt), headless=True, enable_voice=False, enable_recording=False, use_threaded=False, viz_3d=viz_3d))
         return made[-1]
     yield make

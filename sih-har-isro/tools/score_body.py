@@ -4,7 +4,8 @@ the frames labelled in dataset/body_benchmark.json.
 
     python tools/score_body.py --clips FOLDER            # the five generated spacesuit clips are not in the repository
     python tools/score_body.py --lead 100000             # follow every clip from its first frame, as the monitor does
-    python tools/score_body.py --network                 # without Apple Vision, as on Linux and Windows
+    python tools/score_body.py --rate 8                  # search only 8 times a second, as the live monitor does
+    python tools/score_body.py --renders runs/crew_train --takes 1 8 13 20 28 33          # crew at any angle, joints known exactly
 
 A joint is right when it lies within a tenth of the person's size (the longer side
 of their box) from its label. Everyone who is missed counts with all joints wrong.
@@ -20,9 +21,10 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from pipeline.body_view import BodyView  # noqa: E402
+from pipeline import vision_pose  # noqa: E402
+from pipeline.body_view import MP33, BodyView  # noqa: E402
 from pipeline.body3d import L_SH, L_WR  # noqa: E402
-from pipeline.crop_pose import WEIGHTS, CropPose  # noqa: E402
+from pipeline.yolo_pose import WEIGHTS, YoloPose  # noqa: E402
 from tools.body3d_video import fit  # noqa: E402
 
 BODY = np.arange(17) >= L_SH                               # faces are not scored: a visor hides them
@@ -69,16 +71,29 @@ def report(name, n):
           f"right {share('hands_right', 'hands_shown')}  outfit {n['dressed_right']}/{n['dressed']}", flush=True)
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--clips", type=Path, help="folder with kling.mp4, cabin.mp4, pika.mp4, minimax.mp4 and gemini.mp4")
-    ap.add_argument("--lead", type=int, default=12, help="frames to follow before each labelled one")
-    ap.add_argument("--rate", type=float, help="search only this often a second, as the live monitor does, and follow for 3 s; "
-                                               "by default every frame is searched")
-    ap.add_argument("--only", nargs="*", help="names of clips to score")
-    ap.add_argument("--network", type=Path, nargs="?", const=WEIGHTS, help="score our own joint network alone (default: the shipped weights)")
-    a = ap.parse_args()
-    view, total = BodyView(eyes=CropPose(a.network) if a.network else None), {}
+def renders(view, folder, takes, total):
+    """The first 16 seconds of these takes of blender/render_dataset.py, every second frame from the second second on."""
+    for k in takes:
+        take = folder / f"take_{k:04d}"
+        meta, own = json.loads((take / "meta.json").read_text()), Counter()
+        for camera in meta["cameras"]:
+            view.reset()
+            poses = np.load(take / camera / "pose_2d.npy").reshape(-1, 33, 4)[:round(16 * meta["fps"]), MP33[:17]]
+            for i, p in enumerate(poses):
+                view.update(fit(cv2.imread(str(take / camera / "frames" / f"{i:05d}.png"))), i / meta["fps"])
+                xy = p[:, :2] * (1280, 720)
+                inside = ((xy >= 0) & (xy < (1280, 720))).all(1)
+                seen = inside & (p[:, 3] > .5)
+                if i < meta["fps"] or i % 2 or (seen & BODY).sum() < 4:
+                    continue
+                n = compare(view.shown(), {"kind": {"shirt": "crew"}.get(meta["outfit"], meta["outfit"]), "hands": [], "persons": [
+                    {"joints": np.c_[xy, inside * (1 + seen)], "box": [*xy[inside].min(0), *xy[inside].max(0)]}]})
+                own += n
+                total.setdefault("suit" if meta["outfit"] == "suit" else "crew", Counter()).update(n)
+        report(meta["tag"], own)
+
+
+def clips(view, a, total):
     for name, clip in json.loads((ROOT / "dataset" / "body_benchmark.json").read_text())["clips"].items():
         path = next((p for p in (ROOT / "dataset" / "nasa_iss" / clip["file"], (a.clips or ROOT) / clip["file"]) if p.exists()), None)
         if a.only and name not in a.only:
@@ -108,6 +123,27 @@ def main():
                 own += n
                 total.setdefault(labels[i]["kind"], Counter()).update(n)
         report(name, own)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--clips", type=Path, help="folder with kling.mp4, cabin.mp4, pika.mp4, minimax.mp4 and gemini.mp4")
+    ap.add_argument("--lead", type=int, default=12, help="frames to follow before each labelled one")
+    ap.add_argument("--rate", type=float, help="search only this often a second, as the live monitor does, and follow for 3 s; "
+                                               "by default every frame is searched")
+    ap.add_argument("--only", nargs="*", help="names of clips to score")
+    ap.add_argument("--renders", type=Path, help="score rendered takes in this folder instead of the clips")
+    ap.add_argument("--takes", type=int, nargs="+", default=[], help="their numbers; leave out those the model was trained on")
+    ap.add_argument("--weights", type=Path, default=WEIGHTS, help="of another YOLO26 pose model")
+    ap.add_argument("--no-apple", action="store_true", help="without Apple Vision, as on Linux and Windows")
+    a = ap.parse_args()
+    if a.no_apple:
+        vision_pose.AVAILABLE = False
+    view, total = BodyView(eyes=YoloPose(a.weights)), {}
+    if a.renders:
+        renders(view, a.renders, a.takes, total)
+    else:
+        clips(view, a, total)
     for kind in ("suit", "crew", "hands"):
         if kind in total:
             report(f"ALL, {kind}", total[kind])
