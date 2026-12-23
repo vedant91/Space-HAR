@@ -155,8 +155,8 @@ second opinion.
 The dataset step needs a Mac: Apple Vision, looking at every frame 13 ways, is the teacher for real
 footage, and our own weights so far have a say in where the joints are. Takes of
 `blender/render_dataset.py` and our own mesh in sampled poses add bodies whose joints are known exactly.
-The takes must come from the generator with the corrected face and the `crew_train` plan (branch
-`feat/two-outfit-twin`); older ones are refused.
+The takes must come from the generator with the corrected face and the `crew_train` plan;
+older ones are refused.
 
 6,215 pictures taught it, 4,261 of them synthetic. 769 were kept for validation: the takes above and four
 clips, `kling`, `minimax`, `Crew-9_Science_Highlight.mp4` and `jsc2024m000183_….mp4`. The other clips of the
