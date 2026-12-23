@@ -117,3 +117,21 @@ def test_same_shape_onnx_from_another_model_refuses_to_start(tmp_path, tiny_lstm
         assert p.lstm_ort_sess is not None
     finally:
         p.close()
+
+
+def test_no_step_is_named_while_the_payload_case_is_not_there(tiny_lstm_ckpt):
+    """The classifier's only answers are the eight steps. On footage without the
+    payload it named one in 9 of 10 samples, "100% sure"."""
+    import numpy as np
+    p = HARPipeline(lstm_path=str(tiny_lstm_ckpt("steps.pt")), **_pipeline_kwargs())
+    try:
+        frame = np.zeros(143, dtype=np.float32)
+        for i in range(90):
+            p.skeleton_buffer.push(frame, i / 30)
+        assert p._run_lstm_inference() == (0, 0.0, 0.0)
+        frame[132 + 8] = 1.0                                   # the case comes into view
+        for i in range(90, 120):
+            p.skeleton_buffer.push(frame, i / 30)
+        assert p._run_lstm_inference()[0] in (1, 2)
+    finally:
+        p.close()

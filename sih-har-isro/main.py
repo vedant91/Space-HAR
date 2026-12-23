@@ -2,7 +2,10 @@
 ISRO HAR — Main Entry Point
 ============================
 Run this file to launch the full system:
-    python main.py                  → full pipeline with GUI
+    python main.py                  → full pipeline, shown on a page in your browser
+    python main.py --video clip.mp4 → the same for a video file
+    python main.py --share          → others in the network can watch the page too
+    python main.py --gui qt         → the older window instead of the page
     python main.py --headless       → no GUI (terminal only)
     python main.py --stream --stream-host <ip> --stream-port 5000
                                      → also push video to that IP over UDP
@@ -50,11 +53,22 @@ def run_pipeline(source, headless: bool = False,
                  enable_cnn_ensemble: bool | None = None,
                  show_3d_panel: bool = False, viz_3d: str = "blazepose",
                  detector_weights: str | None = None, enable_voice: bool | None = None,
-                 project=None, start_step=None, activity_checkpoint=None, pose_track=None):
+                 project=None, start_step=None, activity_checkpoint=None, pose_track=None,
+                 gui: str = "web", share: bool = False, port: int = 8321, every_frame: bool = False):
     """Launch the real-time HAR inference pipeline."""
     import queue
     import threading
     from config.experiment_config import VOICE_ENABLED
+
+    if not headless and gui == "web":
+        if enable_voice is None and project is None:
+            enable_voice = VOICE_ENABLED
+        run_web(source, project, share, port, dict(
+            enable_voice=enable_voice, project=project, lstm_path=activity_checkpoint, enable_streaming=enable_streaming,
+            stream_host=stream_host, stream_port=stream_port, enable_cnn_ensemble=enable_cnn_ensemble, viz_3d=viz_3d,
+            detector_weights=detector_weights, every_frame=every_frame), dict(start_step=start_step, pose_track=pose_track))
+        return
+
     from pipeline.har_pipeline import HARPipeline
 
     # Qt (if installed) must own the main thread's event loop — decide up
@@ -96,6 +110,45 @@ def run_pipeline(source, headless: bool = False,
                      on_confirm=pipeline.manual_requests.put,
                      steps=pipeline.state_machine.steps, project_name=project.name if project else None)
     pipeline_thread.join()
+
+
+def run_web(source, project, share, port, options, first_only):
+    """The pipeline on a web page (gui/monitor.py), one run after the other until somebody stops it with Ctrl-C.
+    `first_only`: options that belong to the first video."""
+    import webbrowser
+    from config.experiment_config import EXPERIMENT_STEPS
+    from gui.monitor import Monitor
+
+    monitor = Monitor(port, share)
+    print(f"\nMonitor: {monitor.url}" + (f"\nOthers in this network: {monitor.network_url()}" if share else "")
+          + "\nClosing the page does not stop the monitoring. Ctrl-C does.\n", flush=True)
+    webbrowser.open(monitor.url)
+    pipeline, camera = None, source if isinstance(source, int) else 0
+    try:
+        while source is not None:
+            steps = project.steps if project else EXPERIMENT_STEPS
+            monitor.begin(project.name if project else "Red and yellow box sorting", steps, None if isinstance(source, int) else Path(source).name)
+            try:
+                from pipeline.har_pipeline import HARPipeline    # takes seconds: the page is up before it
+                pipeline = HARPipeline(source=source, monitor=monitor, **options, **first_only)
+                monitor.attach(pipeline)
+                pipeline.run()
+                monitor.show(phase="ended")
+            except Exception as exc:
+                logger.exception("Monitoring stopped.")
+                monitor.show(phase="error", error=f"Monitoring stopped. {exc}")
+            monitor.attach(None)
+            if pipeline is not None:
+                pipeline.close()
+            pipeline, order = None, monitor.next_source()
+            if order != "again":
+                source, first_only = camera if order == "camera" else order, {}
+    except KeyboardInterrupt:
+        print("Stopped.")
+    finally:
+        if pipeline is not None:
+            pipeline.close()                               # or the recording would be unreadable
+        monitor.close()
 
 
 def run_training():
@@ -273,10 +326,18 @@ Modes:
     parser.add_argument("--start-step", type=int, help="First expected step ID for a partial video recording")
     parser.add_argument("--video",    type=str,  default=None)
     parser.add_argument("--pick-video", action="store_true",
-                        help="Choose the video in a file dialog; the monitor shows the 3D skeleton (refined) unless --viz-3d says otherwise")
+                        help="Choose the video in a file dialog")
     parser.add_argument("--setup-project", action="store_true", help="Create an offline checklist in the project editor")
     parser.add_argument("--project", type=Path, help="JSON procedure, activity checkpoint and voice settings")
     parser.add_argument("--headless", action="store_true")
+    parser.add_argument("--gui", choices=["web", "qt"], default="web",
+                        help="web: a page in your browser (default). qt: the older PyQt6 window")
+    parser.add_argument("--share", action="store_true",
+                        help="Let everyone in this network watch the page. They cannot control it, and nothing is encrypted")
+    parser.add_argument("--port", type=int, default=8321, help="Of the page; the next free one is taken")
+    parser.add_argument("--every-frame", action="store_true",
+                        help="Analyse every frame of a video, which then plays slower than it was filmed. "
+                             "Otherwise it plays at its own speed and the analysis takes the newest frame, as with a camera")
     parser.add_argument("--voice", action=argparse.BooleanOptionalAction,
                         help="Enable or mute spoken procedure guidance, including headless runs")
     parser.add_argument("--stream",   action="store_true",
@@ -291,15 +352,15 @@ Modes:
                             "default — retrain the CNN with the current (leakage-fixed) "
                             "train/train_cnn.py before relying on this in production.")
     parser.add_argument("--show-3d-panel", action="store_true",
-                        help="Draw a corner panel showing the camera frame's body converted "
+                        help="Only with --viz-3d blazepose: draw a corner panel showing the camera frame's body converted "
                             "to a live, slowly-rotating 3D pose (train/hmr3d_model.py). "
                             "Display-only - never touches the LSTM's actual features, and "
                             "costs one extra model call per HMR re-run regardless of "
                             "config.HMR_BACKEND. Off by default.")
     parser.add_argument("--detector-weights", help="YOLO payload checkpoint for this run")
-    parser.add_argument("--viz-3d", choices=["blazepose", "hmr", "lift", "refined"], default=None,
-                        help="Source of the monitor's 3D view: BlazePose world landmarks "
-                            "(default), BAS skeleton depth (lift), skeleton and RGB depth (hmr), or calibrated BAS pose (refined). "
+    parser.add_argument("--viz-3d", choices=["body", "blazepose", "hmr", "lift", "refined"], default="body",
+                        help="Source of the monitor's 3D view: a posed 3D body on every person (body, default), BlazePose world "
+                            "landmarks, BAS skeleton depth (lift), skeleton and RGB depth (hmr), or calibrated BAS pose (refined). "
                             "Display-only either way.")
     parser.add_argument("--mock",     action="store_true",
                         help="Use mock data (no Gemini API needed)")
@@ -314,7 +375,6 @@ Modes:
         if chosen is None:
             sys.exit(0)
         args.video = str(chosen)
-    args.viz_3d = args.viz_3d or ("refined" if args.pick_video else "blazepose")
     if args.setup_project:
         if args.project or args.headless or args.mode != "pipeline":
             parser.error("--setup-project opens the interactive project editor")
@@ -338,7 +398,7 @@ Modes:
                 project = load_project(args.project)
             except ValueError as exc:
                 parser.error(str(exc))
-            if any(step.get("manual") for step in project.steps) and not args.headless:
+            if any(step.get("manual") for step in project.steps) and args.gui == "qt" and not args.headless:
                 try:
                     from gui.qt_dashboard import Dashboard
                 except ImportError:
@@ -367,7 +427,8 @@ Modes:
                     enable_cnn_ensemble=True if args.cnn_ensemble else None,
                     show_3d_panel=args.show_3d_panel, viz_3d=args.viz_3d,
                     detector_weights=args.detector_weights, enable_voice=args.voice, project=project, start_step=args.start_step,
-                    activity_checkpoint=args.activity_checkpoint, pose_track=args.pose_track)
+                    activity_checkpoint=args.activity_checkpoint, pose_track=args.pose_track,
+                    gui=args.gui, share=args.share, port=args.port, every_frame=args.every_frame)
 
     elif args.mode == "train":
         run_training()

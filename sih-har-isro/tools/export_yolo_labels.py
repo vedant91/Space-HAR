@@ -20,12 +20,17 @@ is ".../frames/...", it falls through to same-directory-same-basename
 lookup, which this matches exactly, without touching the existing dataset
 layout every other tool in this repo already depends on.
 
-Split by TAKE, never by frame - the take_0022 (different camera, "heldout_view")
-generalisation take is always in val, same convention as train/train_hmr3d.py
-and train/train_lstm.py, and for the same reason: a held-out FRAME from a
-take the model has otherwise trained on tells you almost nothing.
+Split by TAKE, never by frame: a held-out FRAME from a take the model has
+otherwise trained on tells you almost nothing. "heldout_view" takes (another
+camera) are always in val; --val-takes names the rest, else a random fifth.
 
-Run: python tools/export_yolo_labels.py
+Frames in which a box cannot be seen get no label for it, so the detector must
+learn to stay silent there. Only renders made after 22 December 2026 have a
+`visible` flag that means that (docs/object-carry.md).
+
+Run: python tools/export_yolo_labels.py --dataset runs/crew_train --out runs/crew_boxes \
+         --every 3 --val-takes 1,8,13,20,28,33
+     python train/train_twin_boxes.py runs/crew_boxes/data.yaml runs/crew_boxes/fit --imgsz 640
 """
 from __future__ import annotations
 
@@ -38,7 +43,6 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
 CLASSES = ["red_box", "yellow_box", "main_box"]
-HELDOUT_VIEW_TAKE = 22
 
 
 def write_labels_for_take(take_dir: Path) -> tuple[int, list[Path]]:
@@ -96,11 +100,14 @@ def main():
     ap.add_argument("--dataset", default=str(REPO / "dataset" / "blender_core"))
     ap.add_argument("--out", default=str(REPO / "dataset" / "yolo_boxes"))
     ap.add_argument("--val-fraction", type=float, default=0.2)
+    ap.add_argument("--val-takes", help="Comma-separated take numbers to validate on, instead of a random fraction")
+    ap.add_argument("--every", type=int, default=1, help="List every Nth frame; neighbours are near-duplicates")
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
 
     take_dirs = sorted(Path(args.dataset).glob("take_*"))
     all_images: dict[int, list[Path]] = {}
+    heldout_view = set()
     for d in take_dirs:
         idx = int(d.name.split("_")[1])
         meta_path = d / "meta.json"
@@ -118,16 +125,22 @@ def main():
         if meta.get("tag") in ("skip", "recover"):
             continue
         n, images = write_labels_for_take(d)
-        all_images[idx] = images
+        all_images[idx] = images[::args.every]
+        if meta.get("tag") == "heldout_view":
+            heldout_view.add(idx)
         print(f"take_{idx:04d} ({meta.get('tag', '?')}): {n} frames labelled")
 
     import numpy as np
     takes = sorted(all_images.keys())
-    rng = np.random.default_rng(args.seed)
-    others = [t for t in takes if t != HELDOUT_VIEW_TAKE]
-    rng.shuffle(others)
-    n_val = max(1, int(round(args.val_fraction * len(takes)))) - 1
-    val_takes = set([HELDOUT_VIEW_TAKE] + others[:max(n_val, 0)]) & set(takes)
+    if args.val_takes:
+        chosen = {int(t) for t in args.val_takes.split(",")}
+        if chosen - set(takes):
+            raise SystemExit(f"--val-takes {sorted(chosen - set(takes))}: no such finished take")
+    else:
+        others = [t for t in takes if t not in heldout_view]
+        np.random.default_rng(args.seed).shuffle(others)
+        chosen = set(others[:max(1, round(args.val_fraction * len(takes)) - len(heldout_view))])
+    val_takes = heldout_view | chosen
 
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)

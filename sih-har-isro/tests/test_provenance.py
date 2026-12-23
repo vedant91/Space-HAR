@@ -112,7 +112,7 @@ def test_archived_blender_core_cache_is_not_paired_with_the_shipped_checkpoint(r
         pytest.skip("models/lstm_blender_core.pt is a Git LFS pointer")
     ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
     meta = json.loads((repo_root / "dataset" / folder / "metadata.json").read_text("utf-8"))
-    with pytest.raises(ValueError, match="unrecorded"):
+    with pytest.raises(ValueError, match="feature_layout: 'pose132\\+obj11' != 'case132\\+obj11'"):
         require_same_contract(folder, meta, ckpt_path.name, ckpt)
 
 
@@ -318,7 +318,7 @@ def test_build_train_score_chain_carries_the_manifest(make_take, tmp_path, monke
     root, out = tmp_path / "ds", tmp_path / "seq"
     for index, (tag, step) in enumerate((("a", 1), ("b", 2), ("held", 1))):
         make_take(root, index=index, tag=tag, n_frames=130, sequence=(step,))
-    bs.build(str(root), str(out), holdout_tags=["held"], exclude_tags=[])
+    bs.build(str(root), str(out), holdout_tags=["held"], exclude_tags=[], rack_normalize=True)
 
     meta = json.loads((out / "metadata.json").read_text("utf-8"))
     manifest = meta["provenance"]
@@ -404,3 +404,37 @@ def test_pose_cache_is_keyed_on_frame_content(make_take, tmp_path, monkeypatch):
     cv2.imwrite(str(last), np.full((32, 48, 3), 200, np.uint8))
     os.utime(last, (mtime, mtime))
     assert run() == "miss"
+
+
+def test_evaluator_scores_every_take_through_the_detector_it_checked(make_take, tmp_path, tiny_lstm_ckpt, monkeypatch):
+    import pipeline.har_pipeline as har_pipeline
+
+    evaluate_real = import_tool("evaluate_real")
+    built, used = [], []
+
+    def build(w, h):
+        built.append(YOLOBoxDetector(SHA_A))
+        return built[-1]
+
+    monkeypatch.setattr(har_pipeline, "_make_box_detector", build)
+    monkeypatch.setattr(evaluate_real, "evaluate_take", lambda *a, **k: used.append(k["detector"]))
+    for index in range(2):
+        make_take(tmp_path / "ds", index=index, n_frames=3)
+    monkeypatch.setattr("sys.argv", ["evaluate_real.py", "--dataset", str(tmp_path / "ds"), "--out", str(tmp_path / "r.json"),
+                                     "--model", str(_stamp(tiny_lstm_ckpt("m.pt"), **YOLO_A))])
+    evaluate_real.main()
+    assert len(built) == 1 and used == [built[0], built[0]]
+
+
+def test_error_replay_records_its_own_lineage(tmp_path, tiny_lstm_ckpt):
+    """A refit head was not produced by the parent's training data: the parent
+    manifest is kept as the parent's, never as this checkpoint's own."""
+    learn = import_tool("learn_from_errors").learn
+    parent = _stamp(tiny_lstm_ckpt("parent.pt"), label_to_idx={1: 0, 2: 1}, training_data={"x_sha256": "parent"}, **YOLO_A)
+    meta = {**CONTRACT, **YOLO_A}
+    training, audit = _seq_dir(tmp_path / "train", meta), _seq_dir(tmp_path / "audit", meta)
+    np.save(audit / "groups.npy", np.array([7, 7, 7, 8, 8, 8]))
+    learn(parent, training, audit, tmp_path / "child.pt")
+    child = torch.load(tmp_path / "child.pt", map_location="cpu", weights_only=False)
+    assert child["training_data"] == {"parent_training_data": {"x_sha256": "parent"}, "head_refit_sets": [str(training)]}
+    assert {k: child[k] for k in YOLO_A} == YOLO_A

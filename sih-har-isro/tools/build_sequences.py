@@ -87,7 +87,10 @@ from config.experiment_config import (  # noqa: E402
     MEDIAPIPE_MIN_TRK_CONF, MEDIAPIPE_MODEL_COMPLEXITY, POSE_INPUT_WIDTH, SAMPLE_EVERY,
     SEQUENCE_WINDOW, SKELETON_FEATURES, WINDOW_PURITY,
 )
-from pipeline.features import LAYOUT_DIMS, build_frame_features, stack_windows  # noqa: E402
+from pipeline.features import (  # noqa: E402
+    LAYOUT_DIMS, OBJECT_LAYOUT, build_frame_features, stack_windows,
+)
+from pipeline.hsv_detector import Detection  # noqa: E402
 from pipeline.hmr_backend import ROMP_CENTER_THRESH, ROMP_CONTRACT_VERSION  # noqa: E402
 from pipeline.pose_backend import _COMPLEXITY_TO_VARIANT, default_model_path  # noqa: E402
 from pipeline.provenance import (  # noqa: E402
@@ -355,16 +358,43 @@ def take_features(poses: np.ndarray, dets: list, wh: Tuple[int, int],
     return out
 
 
+def into_open_case(dets: list, payload: list, labels: np.ndarray, wh: Tuple[int, int],
+                   resolution: Sequence[int]) -> list:
+    """The detections of a rendered take as a camera looking into the case would make
+    them: from the middle of step 2, when the lid is up, the inner boxes are there also
+    while the rendered camera has them hidden. payload.json knows where they are."""
+    if not np.any(labels == 2):
+        return dets                       # the case is never opened
+    sx, sy = wh[0] / resolution[0], wh[1] / resolution[1]
+    opened = int(np.median(np.flatnonzero(labels == 2))) + 1
+    out = []
+    for i, (frame, truth) in enumerate(zip(dets, payload)):
+        frame = list(frame)
+        for name in ("red_box", "yellow_box"):
+            if i >= opened and truth[name]["on_screen"] and all(d.label != name for d in frame):
+                x0, y0, x1, y1 = truth[name]["bbox"]
+                box = (round(x0 * sx), round(y0 * sy), round(x1 * sx), round(y1 * sy))
+                frame.append(Detection(label=name, bbox=box, confidence=1.0,
+                                       centroid=((box[0] + box[2]) // 2, (box[1] + box[3]) // 2),
+                                       area=(box[2] - box[0]) * (box[3] - box[1])))
+        out.append(frame)
+    return out
+
+
 def build(dataset_dir: str, out_dir: str, pose_source: str = "mediapipe",
           stride: int = 1, camera: Optional[str] = None,
           purity: float = WINDOW_PURITY, upright: bool = True,
           holdout_tags: Sequence[str] = (), rack_normalize: bool = False,
           exclude_tags: Sequence[str] = (), sample_every: int = SAMPLE_EVERY,
-          layout: str = FEATURE_LAYOUT, use_cache: bool = True) -> dict:
+          layout: Optional[str] = None, use_cache: bool = True,
+          open_case_views: bool = False) -> dict:
     root = Path(dataset_dir)
     takes = sorted(p for p in root.glob("take_*") if p.is_dir())
     if not takes:
         raise SystemExit(f"no takes under {root}")
+    if layout is None:   # a project of the user's own need not have a payload case to measure from
+        metas = [json.loads(m.read_text(encoding="utf-8")) for m in root.glob("take_*/meta.json")]
+        layout = OBJECT_LAYOUT if any("project_id" in m for m in metas) else FEATURE_LAYOUT
     if pose_source == "hmr":
         upright = False   # the live HMR branch never canonicalises the frame
         lost = sorted(set(holdout_tags) & set(HMR_UNRELIABLE_TAGS))
@@ -378,8 +408,7 @@ def build(dataset_dir: str, out_dir: str, pose_source: str = "mediapipe",
     for d in (out_train, out_test):
         d.mkdir(parents=True, exist_ok=True)
 
-    bucket = {"train": {"x": [], "y": [], "g": []},
-              "holdout": {"x": [], "y": [], "g": []}}
+    bucket = {split: {"x": [], "y": [], "t": [], "g": []} for split in ("train", "holdout")}
     report: List[dict] = []
     run_detector = None
     project_id = None
@@ -426,12 +455,22 @@ def build(dataset_dir: str, out_dir: str, pose_source: str = "mediapipe",
         # Rendered frame i was captured at i / fps; the window resamples that
         # onto the same sample_every / FPS clock the live pipeline uses.
         stamps = np.arange(n) / float(meta.get("fps", FPS))
-        xs, ys = stack_windows(feats, labels[:n], stride=stride, purity=purity,
-                               sample_every=sample_every, timestamps=stamps)
+        cut = dict(stride=stride, purity=purity, sample_every=sample_every, timestamps=stamps)
+        xs, ys = stack_windows(feats, labels[:n], **cut)
+        # the label of every sample, windowed like the features: where one step passes
+        # into the next a window shows both, and training may say so
+        ts = stack_windows(labels[:n, None].astype(np.float32), labels[:n], **cut)[0][..., 0].astype(np.int64)
         split = "holdout" if tag in holdout_tags else "train"
+        if open_case_views and split == "train":
+            payload = json.loads((cam_dir / "payload.json").read_text(encoding="utf-8"))
+            views = into_open_case(dets[:n], payload, labels[:n], wh, meta["resolution"])
+            more = stack_windows(take_features(poses[:n], views, wh, rack_normalize, layout), labels[:n],
+                                 **cut)
+            xs, ys, ts = np.concatenate([xs, more[0]]), np.concatenate([ys, more[1]]), np.concatenate([ts, ts])
         if len(xs):
             bucket[split]["x"].append(xs)
             bucket[split]["y"].append(ys)
+            bucket[split]["t"].append(ts)
             bucket[split]["g"].append(np.full(len(xs), meta["index"], dtype=np.int64))
 
         row = {"take": take_dir.name, "index": meta["index"], "tag": tag,
@@ -481,6 +520,7 @@ def build(dataset_dir: str, out_dir: str, pose_source: str = "mediapipe",
         g = np.concatenate(bucket[split]["g"])
         np.save(target / "X_sequences.npy", X)
         np.save(target / "y_labels.npy", y)
+        np.save(target / "y_samples.npy", np.concatenate(bucket[split]["t"]))
         np.save(target / "groups.npy", g)
         meta_out = {
             "total_windows": int(len(X)),
@@ -489,6 +529,7 @@ def build(dataset_dir: str, out_dir: str, pose_source: str = "mediapipe",
             "window": SEQUENCE_WINDOW,
             "stride": stride,
             "purity": purity,
+            "open_case_views": bool(open_case_views and split == "train"),
             "source": f"blender_render/{pose_source}"
                       + (f":{HMR_TRAIN_BACKEND}" if pose_source == "hmr" else ""),
             **contract,
@@ -544,8 +585,9 @@ def main():
                     help=f"Keep every Nth frame when windowing (config SAMPLE_EVERY="
                          f"{SAMPLE_EVERY}; the live pipeline refuses a model trained "
                          f"at any other rate)")
-    ap.add_argument("--layout", default=FEATURE_LAYOUT, choices=sorted(LAYOUT_DIMS),
-                    help=f"Model input layout (config FEATURE_LAYOUT={FEATURE_LAYOUT})")
+    ap.add_argument("--layout", choices=sorted(LAYOUT_DIMS),
+                    help=f"Model input layout (default: config FEATURE_LAYOUT={FEATURE_LAYOUT}, "
+                         f"or {OBJECT_LAYOUT} for recordings of a custom project)")
     ap.add_argument("--purity", type=float, default=WINDOW_PURITY,
                     help="Fraction of a window that must share the majority "
                          "step label for it to be kept (config WINDOW_PURITY)")
@@ -554,6 +596,12 @@ def main():
     ap.add_argument("--no-upright", action="store_true",
                     help="Disable image canonicalisation before pose "
                          "(see config.UPRIGHT_POSE for why it is default on)")
+    ap.add_argument("--detector", type=Path,
+                    help="Box detector weights to build with (default: the shipped ones). "
+                         "The model trained on the result must be served with the same file")
+    ap.add_argument("--open-case-views", action="store_true",
+                    help="Add a copy of each rendered training take as a camera that looks into "
+                         "the open case would see it")
     ap.add_argument("--no-cache", action="store_true",
                     help="Re-run pose even when a matching per-take cache exists")
     ap.add_argument("--holdout-tags", default="",
@@ -564,12 +612,15 @@ def main():
                          "unseen-camera test, neither is step training)")
     args = ap.parse_args()
 
+    if args.detector:
+        from pipeline import yolo_detector
+        yolo_detector.DEFAULT_WEIGHTS = args.detector
     holdout = [t for t in args.holdout_tags.split(",") if t]
     exclude = [t for t in args.exclude_tags.split(",") if t]
     build(args.dataset, args.out, args.pose_source, args.stride,
           args.camera, args.purity, not args.no_upright,
           holdout, args.rack_normalize, exclude, args.sample_every,
-          args.layout, not args.no_cache)
+          args.layout, not args.no_cache, args.open_case_views)
 
 
 if __name__ == "__main__":

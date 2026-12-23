@@ -149,6 +149,7 @@ def _ckpt_dir(tmp_path):
 
 @pytest.mark.parametrize("layout,rack_normalize", [
     ("pose132+obj11", True),
+    ("case132+obj11", True),
     ("pose132", False),
 ])
 def test_full_take_sequence_parity(frame_paths, layout, rack_normalize):
@@ -161,7 +162,7 @@ def test_full_take_sequence_parity(frame_paths, layout, rack_normalize):
     # Equality of two empty measurements proves nothing: every sample must
     # carry a detected pose, and the object layout a detected payload box.
     assert all(sample[:132].any() for sample in train), "pose not detected: nothing compared"
-    if layout == "pose132+obj11":
+    if layout != "pose132":
         # visibility of the red / yellow / main slots
         assert all(sample[[134, 137, 140]].any() for sample in train), \
             "no payload detected: object slots are not being compared"

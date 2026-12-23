@@ -12,7 +12,7 @@ right before the call and restored after.
 from __future__ import annotations
 
 import math
-from typing import Iterable, Optional, Sequence
+from typing import Dict, Iterable, Optional, Sequence
 
 import bmesh
 import bpy
@@ -250,7 +250,9 @@ def shade_smooth(obj: bpy.types.Object, angle_deg: float = 32.0) -> bpy.types.Ob
 
 
 def join(objects: Sequence[bpy.types.Object], name: str) -> bpy.types.Object:
-    """Join meshes into one object, preserving each source's material slots.
+    """Join meshes into one object, preserving each source's material slots
+    and vertex groups. The groups are what an armature deforms by: without them
+    a skinned mesh renders in its rest pose whatever its skeleton does.
 
     Done with bmesh instead of `bpy.ops.object.join` because the operator
     needs an active object plus a matching selection state, and it silently
@@ -259,6 +261,8 @@ def join(objects: Sequence[bpy.types.Object], name: str) -> bpy.types.Object:
     target = bpy.data.meshes.new(name)
     bm = bmesh.new()
     material_index = {}
+    weights: Dict[str, Dict[float, list]] = {}   # group name -> weight -> joined vertex indices
+    offset = 0
     for obj in objects:
         eval_mesh = obj.to_mesh()
         # Remap this source's slots onto the joined object's shared slot list.
@@ -271,6 +275,11 @@ def join(objects: Sequence[bpy.types.Object], name: str) -> bpy.types.Object:
                 material_index[mat.name] = len(material_index)
                 target.materials.append(mat)
             remap[slot_i] = material_index[mat.name]
+        names = {g.index: g.name for g in obj.vertex_groups}
+        for v in eval_mesh.vertices:
+            for g in v.groups:
+                weights.setdefault(names[g.group], {}).setdefault(g.weight, []).append(offset + v.index)
+        offset += len(eval_mesh.vertices)
         tmp = bmesh.new()
         tmp.from_mesh(eval_mesh)
         tmp.transform(obj.matrix_world)
@@ -283,9 +292,18 @@ def join(objects: Sequence[bpy.types.Object], name: str) -> bpy.types.Object:
         bpy.data.meshes.remove(merged)
         obj.to_mesh_clear()
 
+    # The copied vertices keep their source's group INDEX, and every source
+    # numbers its own from 0. Drop those before the named groups are rebuilt,
+    # or each part is averaged halfway towards whichever group is first here.
+    for layer in list(bm.verts.layers.deform.values()):
+        bm.verts.layers.deform.remove(layer)
     bm.to_mesh(target)
     bm.free()
     joined = bpy.data.objects.new(name, target)
+    for group_name, by_weight in weights.items():
+        group = joined.vertex_groups.new(name=group_name)
+        for weight, indices in by_weight.items():
+            group.add(indices, weight, "REPLACE")
     link(joined, objects[0].users_collection[0] if objects[0].users_collection
          else bpy.context.scene.collection)
     for obj in objects:

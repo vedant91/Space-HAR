@@ -60,6 +60,7 @@ from pipeline.features import (  # noqa: E402
 from pipeline.provenance import (  # noqa: E402
     DETECTOR_KEYS, code_revision, contract_mismatch, detector_contract, sha256_file,
 )
+from pipeline.step_reader import StepReader  # noqa: E402
 
 NUM_LANDMARKS = 33
 # Landmarks whose accuracy actually matters for this protocol: the arms drive
@@ -94,6 +95,7 @@ class LSTMRunner:
         self.model.load_state_dict(ckpt["model_state"])
         self.model.eval()
         self.idx_to_label = {int(k): int(v) for k, v in ckpt.get("idx_to_label", {}).items()}
+        self.reader = StepReader(payload_procedure=ckpt.get("project_id") is None)
         self.train_val_acc = float(ckpt.get("val_acc", 0.0))
         self.feature_dim = int(ckpt["feature_dim"])
         # What this checkpoint was trained on. A checkpoint with no recorded
@@ -110,14 +112,12 @@ class LSTMRunner:
                   f"({self.feature_dim}-dim), not the deployed {MODEL_FEATURE_DIM}-dim layout")
 
     def predict(self, window: np.ndarray):
-        """(T, F) -> (step_id, confidence)."""
+        """(T, F) -> (step_id, confidence, entropy), as the live app reads it. Windows
+        of one take in order; self.reader.reset() before the next."""
         x = self.torch.from_numpy(window[None, ...].astype(np.float32))
         with self.torch.no_grad():
-            logits = self.model(x)
-            probs = self.torch.softmax(logits, dim=1)[0]
-            conf, idx = probs.max(0)
-        idx = int(idx.item())
-        return int(self.idx_to_label.get(idx, idx + 1)), float(conf.item())
+            probs = self.torch.softmax(self.model(x), dim=1)[0].numpy()
+        return self.reader.read(window, probs, self.idx_to_label, self.contract["feature_layout"])
 
 
 # ── per-take evaluation ──────────────────────────────────────────────────────
@@ -128,7 +128,10 @@ def evaluate_take(take_dir: Path, runner: Optional[LSTMRunner],
                   rack_normalize: bool = False,
                   max_frames: int = 0,
                   upright: bool = True,
-                  pose_source: str = "mediapipe") -> Optional[dict]:
+                  pose_source: str = "mediapipe",
+                  detector=None) -> Optional[dict]:
+    """`detector`: the instance whose identity main() checked against the
+    checkpoint. Every take is scored through that same object."""
     import cv2
     from pipeline.har_pipeline import OptimizedMPWrapper, perceive, to_frame_size, _make_box_detector
     from pipeline.rack_frame import RackFrameNormalizer
@@ -161,7 +164,7 @@ def evaluate_take(take_dir: Path, runner: Optional[LSTMRunner],
     # w, h stay the render's native size for pixel pose error / truth boxes.
     fw, fh = FRAME_WIDTH, FRAME_HEIGHT
     box_scale = np.array([fw / w, fh / h, fw / w, fh / h])
-    hmr_poses = hmr_dets = hmr_stats = backend = detector = None
+    hmr_poses = hmr_dets = hmr_stats = backend = None
     if pose_source == "hmr":
         # The HMR route is tools/build_sequences._frame_inputs, the exact code
         # that built the HMR training set: the configured detector backend +
@@ -175,9 +178,13 @@ def evaluate_take(take_dir: Path, runner: Optional[LSTMRunner],
         hmr_poses, hmr_dets, _, hmr_stats = _frame_inputs(
             str(take_dir.parent), take_dir, cam_dir, "hmr", upright=False)
         n = min(n, len(hmr_poses))
+        used = {k: hmr_stats.get(k) for k in DETECTOR_KEYS}
+        if detector is not None and used != detector_contract(detector):
+            raise SystemExit(f"{take_dir.name}: the HMR pass used detector {used}, not the one checked "
+                             f"against the checkpoint. Its weights changed during this run.")
     else:
         backend = OptimizedMPWrapper(frame_wh=(fw, fh), upright=upright)
-        detector = _make_box_detector(fw, fh)
+        detector = detector or _make_box_detector(fw, fh)
         # Same fatal check as build_sequences._frame_inputs: a scoring run
         # must not silently score through a detector fallback different from
         # config.DETECTOR_BACKEND (confirmed real mismatch, 2026-09-27 audit).
@@ -373,10 +380,11 @@ def _step_accuracy(runner: LSTMRunner, mp_poses: np.ndarray,
     for name, source in (("real", mp_poses), ("oracle", gt_poses)):
         correct = total = confident = 0
         confusion = defaultdict(int)
+        runner.reader.reset()
         for window, truth in windows(source, labels, stride=stride, purity=WINDOW_PURITY,
                                      sample_every=runner.contract["sample_every"],
                                      timestamps=stamps):
-            pred, conf = runner.predict(window)
+            pred, conf, _ = runner.predict(window)
             total += 1
             if conf >= STEP_CONFIDENCE_THRESHOLD:
                 confident += 1
@@ -417,10 +425,10 @@ def _protocol_outcome(runner: LSTMRunner, mp_poses: np.ndarray,
 
     # One prediction per sample entering the window, exactly as the live
     # pipeline feeds its state machine.
+    runner.reader.reset()
     for window, _ in windows(mp_poses, None, stride=1, purity=0.0,
                              sample_every=runner.contract["sample_every"], timestamps=stamps):
-        pred, conf = runner.predict(window)
-        sm.feed_prediction(pred, conf)
+        sm.feed_prediction(*runner.predict(window))
 
     summary = sm.get_status_summary()
     return {
@@ -483,7 +491,8 @@ def main():
     # weights under the same class name shift the object slots, and the result
     # would describe neither the model nor the detector.
     from pipeline.har_pipeline import _make_box_detector
-    served = detector_contract(_make_box_detector(FRAME_WIDTH, FRAME_HEIGHT))
+    detector = _make_box_detector(FRAME_WIDTH, FRAME_HEIGHT)
+    served = detector_contract(detector)
     unverified = []
     if runner is not None:
         trained = {**runner.contract, "rack_normalized": args.rack_normalize}
@@ -510,7 +519,8 @@ def main():
                 continue
         row = evaluate_take(take_dir, runner, args.camera,
                             args.rack_normalize, args.max_frames,
-                            upright=not args.no_upright, pose_source=args.pose_source)
+                            upright=not args.no_upright, pose_source=args.pose_source,
+                            detector=detector)
         if row is None:
             continue
         rows.append(row)

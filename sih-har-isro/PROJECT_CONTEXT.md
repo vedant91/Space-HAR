@@ -51,7 +51,7 @@ mismatches, so the classifier can be retrained and measured honestly.
 | Next-step prompts and voice alerts | `pipeline/voice_alert.py` | Working |
 | Timestamped structured logs | `pipeline/logger.py` → `logs/*.jsonl` | Working |
 | Local recording + IP video streaming | `pipeline/stream_sender.py`, `recordings/` | Working |
-| GUI | `gui/`, `main.py` (PyQt6) | Working |
+| GUI | `gui/monitor.py` and `gui/web/` (a page in the browser, [how to use it](docs/monitor.md)); `--gui qt` for the PyQt6 window | Working |
 | **Optional:** orientation-agnostic tracking relative to the rack, not the floor | `pipeline/upright_pose.py` + `pipeline/rack_frame.py` (2D) | Roll solved and measured; pitch/yaw untested until the new render |
 | **Optional:** 3D Human Mesh Recovery | `pipeline/hmr_backend.py` (adapter, off) | Blocked (§10) |
 
@@ -291,7 +291,7 @@ Target: held-out step accuracy **≥ 0.40** (stretch 0.60).
 ## 12. How to run things
 
 ```bash
-# live system
+# live system, shown on a page in your browser
 python main.py
 
 # validate the generator without rendering (~5 min)

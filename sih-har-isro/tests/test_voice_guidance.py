@@ -1,7 +1,7 @@
 import queue
 import threading
 
-from config.experiment_config import STEP_CONFIRM_FRAMES, VOICE_REMINDER_INTERVAL_SEC
+from config.experiment_config import STEP_ALARM_FRAMES, VOICE_REMINDER_INTERVAL_SEC
 from pipeline.har_pipeline import HARPipeline
 from pipeline.voice_alert import VoiceAlertSystem
 
@@ -17,7 +17,7 @@ def test_procedure_is_guided_with_a_full_dashboard_queue(tiny_lstm_ckpt):
     history = pipeline.voice.history
 
     def observe(step, confidence=.95):
-        for _ in range(2 * STEP_CONFIRM_FRAMES):
+        for _ in range(STEP_ALARM_FRAMES):
             state.feed_prediction(step, confidence, entropy=.1)
 
     try:

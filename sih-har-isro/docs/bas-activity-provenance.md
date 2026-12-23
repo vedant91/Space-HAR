@@ -1,8 +1,21 @@
 # BAS activity model: which data belongs to which checkpoint
 
+> **Correction, 22 December 2026: the renders were wrong.** `blender/bas_har/common.py`
+> `join()` dropped the vertex groups that tie the suit to its skeleton, from the first
+> Blender commit (`fbfd5e54`) until this date. The rendered astronaut stood rigid with
+> its arms hanging while the boxes floated by themselves, and the labels described the
+> reaching skeleton nobody could see. Every render-based number on this page was
+> measured on such images, and models trained from `blender/` renders almost certainly
+> learned from them. The provenance finding itself (which detector built which data) stands. Renders are now refused when suit and skeleton differ by
+> more than 1 cm. Re-render, retrain and re-measure before quoting anything here.
+
 Investigation of the discrepancy in `docs/AGENT_HANDOFF.md` §8, 21 December 2026.
 Everything below is measured on **synthetic Blender renders**. Nothing here
 estimates accuracy on a real camera or a real crew member.
+
+> Both models and the feature layout were replaced on 23 December 2026
+> ([bas-perception.md](bas-perception.md), "Naming the step"). "Shipped" below means the
+> models of 30 September.
 
 ## Finding
 

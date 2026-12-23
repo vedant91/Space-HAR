@@ -5,6 +5,7 @@ so the script exits non-zero before doing any real work)."""
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -53,7 +54,7 @@ def test_dry_run_gate_fails_on_holdout_tag_matching_zero_takes(make_take, tmp_pa
     make_take(root, index=0, tag="nominal", n_frames=12, sequence=(1, 2))
 
     env = dict(os.environ)
-    env["DRY_RUN"] = "1"
+    env["DRY_RUN"], env["PY"] = "1", sys.executable
     env["TEMP"] = str(REPO.parent / ".tmp")
     env["TMP"] = str(REPO.parent / ".tmp")
     result = subprocess.run(
@@ -70,7 +71,7 @@ def test_dry_run_gate_passes_and_stops_before_training(make_take, tmp_path):
     make_take(root, index=1, tag="nominal", n_frames=12, sequence=(1, 2))
 
     env = dict(os.environ)
-    env["DRY_RUN"] = "1"
+    env["DRY_RUN"], env["PY"] = "1", sys.executable
     env["TEMP"] = str(REPO.parent / ".tmp")
     env["TMP"] = str(REPO.parent / ".tmp")
     result = subprocess.run(

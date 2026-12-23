@@ -29,6 +29,9 @@ no second implementation to drift.
                   layout "pose132+obj11"  : pose + 3 boxes x
                                             (cx, cy, vis) + 2 wrist-
                                             to-nearest-box distances 143
+                  layout "case132+obj11"  : the same 143, relative to the case:
+                                            normalize_to_case(pose), which holds
+                                            also while no body is found
                   absent box -> vis 0 + ABSENT, written AFTER the
                   transform so absence is constant, never rack-relative
                                             |
@@ -76,7 +79,9 @@ from pipeline.rack_frame import L_WRIST, R_WRIST, NUM_LANDMARKS, pick_rack_rect 
 
 LEGACY_LAYOUT = "pose132"          # every checkpoint written before layouts were recorded
 OBJECT_LAYOUT = "pose132+obj11"
-LAYOUT_DIMS = {LEGACY_LAYOUT: SKELETON_FEATURES, OBJECT_LAYOUT: MODEL_FEATURE_DIM}
+CASE_LAYOUT = "case132+obj11"      # the same slots, relative to the payload case instead of the body
+LAYOUT_DIMS = {LEGACY_LAYOUT: SKELETON_FEATURES, OBJECT_LAYOUT: MODEL_FEATURE_DIM,
+               CASE_LAYOUT: MODEL_FEATURE_DIM}
 assert FEATURE_LAYOUT in LAYOUT_DIMS, f"config FEATURE_LAYOUT {FEATURE_LAYOUT!r} unknown"
 
 BOX_LABELS = ("red_box", "yellow_box", "main_box")
@@ -104,11 +109,15 @@ def build_frame_features(pose: np.ndarray, detections, frame_wh: Tuple[int, int]
     see every frame in order.
     """
     pose = np.asarray(pose, dtype=np.float32).reshape(-1)
-    if normalizer is not None:
+    if layout == CASE_LAYOUT:
+        if normalizer is None:
+            raise ValueError(f"layout {layout!r} is relative to the case: it needs rack normalisation")
+        pose = normalizer.normalize_to_case(pose, detections, frame_wh)
+    elif normalizer is not None:
         pose = normalizer.normalize(pose, rack_rect=pick_rack_rect(detections))
     if layout == LEGACY_LAYOUT:
         return pose
-    if layout != OBJECT_LAYOUT:
+    if layout not in LAYOUT_DIMS:
         raise ValueError(f"unknown feature layout {layout!r}")
 
     obj = np.full(OBJECT_FEATURES, ABSENT, dtype=np.float32)
@@ -134,6 +143,21 @@ def build_frame_features(pose: np.ndarray, detections, frame_wh: Tuple[int, int]
                 wrists = pose.reshape(NUM_LANDMARKS, 4)[[L_WRIST, R_WRIST], :2]
                 obj[-2:] = np.linalg.norm(wrists[:, None, :] - pts[None], axis=-1).min(axis=1)
     return np.concatenate([pose, obj])
+
+
+# Samples of a 30-sample window that must show the payload case. Windows of the 28 crew
+# takes have at least 12; on 8 NASA clips without a payload, false sightings reach 2.
+CASE_SIGHTINGS = 5
+
+
+def case_in(window: np.ndarray, layout: str) -> bool:
+    """Is the payload case in this window (T, F)? Every step is something done to
+    the case, and the classifier knows no other answer than the steps: without a
+    case it still names one, and is sure of it."""
+    if layout == LEGACY_LAYOUT:
+        return True
+    seen = window[:, SKELETON_FEATURES + _VIS_SLOTS[BOX_LABELS.index("main_box")]] > 0
+    return int(np.count_nonzero(seen)) >= CASE_SIGHTINGS
 
 
 class SampleWindow:
@@ -326,7 +350,7 @@ def _selftest() -> None:
     n = RackFrameNormalizer(angle_ema=0.0, scale_ema=0.0)
     absent = set()
     for k in range(0, 360, 15):
-        f = build_frame_features(_make_pose(90.0 + k).reshape(-1), dets(k, False), wh, n)
+        f = build_frame_features(_make_pose(90.0 + k).reshape(-1), dets(k, False), wh, n, OBJECT_LAYOUT)
         assert f.shape == (MODEL_FEATURE_DIM,)
         absent.add(f[SKELETON_FEATURES + 3:SKELETON_FEATURES + 6].tobytes())
         assert f[SKELETON_FEATURES + 5] == 0.0 and f[SKELETON_FEATURES + 2] == 1.0
@@ -339,14 +363,14 @@ def _selftest() -> None:
     wx, wy = pose[L_WRIST, 0] * wh[0], pose[L_WRIST, 1] * wh[1]
     f = build_frame_features(pose.reshape(-1),
                              [Det(label="red_box", centroid=(wx, wy), rect=_rect_from_line(40.0))],
-                             wh, n)
+                             wh, n, OBJECT_LAYOUT)
     box = f[SKELETON_FEATURES:SKELETON_FEATURES + 2]
     wrist = f[:SKELETON_FEATURES].reshape(NUM_LANDMARKS, 4)[L_WRIST, :2]
     assert np.allclose(box, wrist, atol=1e-6) and abs(f[-2]) < 1e-6, (box, wrist, f[-2])
 
     # 4) No pose -> no transform -> every box absent, every distance ABSENT.
     f = build_frame_features(np.zeros(SKELETON_FEATURES), dets(0.0, True), wh,
-                             RackFrameNormalizer())
+                             RackFrameNormalizer(), OBJECT_LAYOUT)
     assert not np.any(f[:SKELETON_FEATURES])
     assert np.all(f[SKELETON_FEATURES:][_VIS_SLOTS] == 0.0) and np.all(f[-2:] == ABSENT)
 

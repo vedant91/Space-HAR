@@ -1,8 +1,14 @@
 # BAS Payload-Rack Scene — 3D asset and dataset generator
 
 A procedurally-built Bharatiya Antariksh Station science module, a rigged
-suited crew member, and the 8-step payload protocol animated in 3D — rendered
-from fixed payload cameras with **exact per-frame ground truth**.
+crew member in station clothes or a pressure suit, and the 8-step payload
+protocol animated in 3D — rendered from fixed payload cameras with **exact
+per-frame ground truth**.
+
+> **Renders made before 22 December 2026 are invalid.** The suit did not follow
+> its skeleton, boxes inside the closed container were labelled as visible, and
+> face points sat on the back of the head. Do not train on them or score with
+> them. `render_dataset.py` now refuses a take whose picture and labels differ.
 
 Everything is generated from code. There are no binary `.blend` assets to
 drift out of sync with the pipeline: the scene, the rig, the protocol and the
@@ -47,10 +53,10 @@ blender --background --factory-startup --python blender/validate_scene.py -- --s
 
 # Render the dataset (resumable; see the supervisor script below)
 blender --background --factory-startup --python blender/render_dataset.py -- \
-    --out dataset/blender --plan study --width 900 --height 506 --samples 16
+    --out runs/crew_train --plan crew_train --width 900 --height 506 --samples 8
 
 # On a machine with a flaky GPU driver, run it supervised instead:
-tools/render_dataset_resilient.sh dataset/blender study 900 506 16
+tools/render_dataset_resilient.sh runs/crew_train crew_train 900 506 8
 
 # Render a watchable showcase clip of the animated protocol (frames + encode)
 blender --background --factory-startup --python blender/render_video.py -- \
@@ -73,8 +79,9 @@ sequence (this Blender build has no FFMPEG muxer) and prints the exact
 | `bas_har/common.py` | Mesh/bmesh helpers, bevel + smooth shading, modifier baking, action-API compatibility |
 | `bas_har/materials.py` | PBR library. Owns the payload colour contract (see below) |
 | `bas_har/module.py` | Module shell, four rack bays, the experiment rack, payload, lighting |
-| `bas_har/astronaut.py` | Segmented pressure suit + armature + arm IK + neutral body posture |
-| `bas_har/protocol.py` | The 8 steps as 3D hand trajectories; error sequences |
+| `bas_har/astronaut.py` | Armature + arm IK + neutral body posture; the segmented pressure suit |
+| `bas_har/crew.py` | Station clothes on the same armature: skin, hair, clothing, gloves or bare hands |
+| `bas_har/protocol.py` | The 8 steps, in any order, as 3D hand trajectories; which hand holds which box |
 | `bas_har/groundtruth.py` | MediaPipe-33 landmark export, occlusion-aware visibility, true payload boxes |
 | `bas_har/render.py` | EEVEE configuration and the fixed payload-camera rig |
 | `build_scene.py` | Entry point: assemble scene, preview, save `.blend` |
@@ -154,18 +161,17 @@ take_XXXX/<camera>/payload.json                true pixel bbox + visible fractio
 `pose_2d` uses MediaPipe's own convention: `x, y` normalised with origin at
 top-left, `z` relative to the hip midpoint in roughly `x` units.
 
-**Visibility is ray-cast, not assumed.** The subtlety is that a pose landmark
-is a joint *centre*, which on a pressure suit sits 5–9 cm inside the shell — a
-naive "did anything block the ray" test reports every landmark as occluded,
-because the suit occludes its own skeleton. The rule used instead: find the
-first hit; if it is within 16 cm of the landmark we are looking at that limb's
-own surface and it counts as visible; a hit substantially in front is a real
-occluder. Sanity check with the camera on the crew's right:
+`meta.json` adds `held`: per frame, the hands (`L`, `R`) really on the red and on
+the yellow box, and `outfit` and `look` for who is in the picture.
 
-```
-R_wrist    clear=1.00      L_wrist    clear=0.43   (visible only when raised)
-R_shoulder clear=1.00      L_shoulder clear=0.00   (behind the torso)
-```
+**Visibility is ray-cast, not assumed.** A landmark is a joint *centre* inside
+the body, so its own limb is always in the way. It counts as visible when the
+first thing the camera meets there is that same body part; a box, the rack, the
+other arm or the torso in front hides it. A box's `visible_fraction` is the
+share of its camera-facing surface the camera really sees, and `visible` means
+at least 15% of it. (Until 22 December 2026 anything within 16 cm counted as
+visible, so a box inside the closed container was labelled as seen, and a
+detector trained on that learned to report it there.)
 
 Verify any take visually:
 
@@ -177,19 +183,24 @@ python tools/overlay_pose.py --take dataset/blender/take_0000 --frames 10,70,120
 
 ## The crew member
 
-A 1.71 m figure on a 19-bone armature, built as **rigid suit segments** rather
-than a smooth-skinned body — which is what a real pressure garment is: hard
-upper torso, hard helmet, soft limb sections separated by convolute
-(accordion) rings at every joint. Each segment is weighted 100% to one bone,
-so there is no weight painting to go wrong and the joints stay watertight at
-any bend angle.
+A 1.71 m figure on a 19-bone armature, with one of two surfaces on the same
+skeleton and the same motion (`outfit`):
 
-Arms are driven by two-bone IK with pole targets, so a protocol step specifies
-*where the hand has to be on the payload* and the arm configuration follows.
-`validate_scene.py` confirms the solver actually gets there:
+- `suit`: **rigid suit segments**, which is what a pressure garment is: hard
+  upper torso, hard helmet, soft limb sections separated by convolute
+  (accordion) rings at every joint. Each segment is weighted 100% to one bone.
+- `shirt`: station clothes. Skin, hair, clothing, sleeve length and gloves or
+  bare hands vary with the seed; separate fingers and thumb.
+
+Arms are driven by two-bone IK, so a protocol step specifies *where the hand
+has to be on the payload* and the arm configuration follows: the hand grips a
+box from its side, the elbow hangs low and lifts only to spare the wrist, and
+past 82% of full stretch the torso floats after the working hand. A take in
+which a box moves with no hand on it is refused. `validate_scene.py` confirms
+the solver gets there:
 
 ```
-arm reach 0.538 m   max reach ratio 0.95   reach violations 0
+arm reach 0.538 m   max reach ratio 0.97   reach violations 0
 IK convergence error ≤ 0.1 mm   landmarks off-screen: 0
 ```
 
@@ -212,33 +223,23 @@ is a first-class argument rather than something a caller has to construct.
 | `orientation` | 8 | Orientation sweep only |
 | `study` | 12 | The plan actually rendered here: 6 orientations, 2 lighting, 2 clutter, 2 protocol-error takes |
 | `core` | 18 | Adds a second camera and held-out viewpoints |
+| `crew_train` | 36 | Both outfits in 18 attitudes each, three of them in another step order; 4 s steps; 10 fps |
+| `crew_test` | 14 | Final measurement only: 7 other attitudes per outfit; 15 fps |
+
+`crew_train` and `crew_test` share no seed, attitude, person or camera mount.
+The mount moves a little in every take (12 cm sideways, 5 cm down to 30 cm up,
+5° of roll, 8% of zoom): with one fixed mount a detector learns where in the
+picture the boxes usually are.
 
 Train/test are split **by take**, so a held-out orientation is genuinely
 unseen — which is what the orientation-agnostic requirement is actually about.
 
-### Known fidelity gap: step duration
+### Step duration
 
-`study` renders 32 frames per step. At the pipeline's nominal 30 fps that is
-**~1.07 s per step, against the 4–6 s in `EXPERIMENT_STEPS[*].duration_hint_sec`**.
-The motion is therefore roughly 4× faster than a real crew member's, so
-landmark *velocities* in this dataset are not to scale even though positions
-and geometry are.
-
-This is a deliberate trade against the available hardware, not an oversight —
-matching the real 4–6 s would mean 120–180 frames per step, i.e. ~1,400 frames
-per take and roughly 2.5 hours of render each on this machine. It is recorded
-here because it bounds what the resulting accuracy number means.
-
-Two ways to close it, in order of preference:
-
-1. **Render longer steps** on a machine with a CUDA GPU: raise
-   `frames_per_step` to 120–150 in the plan.
-2. **Sample the live stream to match.** Arguably the better engineering fix
-   regardless: a 30-frame window at 30 fps only spans 1 s, which is too short
-   to contain a 5 s action in the first place. Feeding the buffer at ~10 fps
-   gives the same 30-frame LSTM contract a 3 s temporal span, which fits the
-   protocol's actual step durations far better. That is a change to
-   `PROCESS_EVERY_N_FRAMES` at inference, not to the model.
+The `crew_*` plans give a step 4 s, as in `EXPERIMENT_STEPS[*].duration_hint_sec`,
+and end with 2 s of stillness so that the outcome of the last step can be seen.
+`study` renders 32 frames a step, about four times too fast: positions are to
+scale there, speeds are not.
 
 ---
 

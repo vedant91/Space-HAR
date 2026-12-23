@@ -7,7 +7,7 @@ From the application directory, run the offline editor.
 ```
 
 Type one action per line. The preview shows the confirmation method before saving.
-**Save and start** opens the camera dashboard. **Save project** creates a reusable JSON file.
+**Save and start** opens the [monitor](monitor.md). **Save project** creates a reusable JSON file.
 Use the included transfer example with a camera or replace `--camera 0` with `--video recording.mp4`.
 
 ```sh
@@ -17,13 +17,13 @@ Use the included transfer example with a camera or replace `--camera 0` with `--
 ### Analyse any video
 
 ```sh
-.venv/bin/python main.py --pick-video              # file dialog, then the monitor with the 3D skeleton
+.venv/bin/python main.py --pick-video              # file dialog, then the monitor with the 3D body
 .venv/bin/python main.py --pick-video --project projects/my-project.json
 ```
 
-The monitor estimates a body skeleton from one camera and shows it in four views next to the
-video (`--viz-3d refined` is the default for `--pick-video`); it is an estimate, not a measured
-3D model. Verified on an AI-generated clip with no labels.
+The monitor turns each person's skeleton into a posed 3D body, over the video and large
+beside it ([how it works and how well](body-3d.md)). It is an estimate from one camera, not a
+measured 3D model. `--viz-3d refined` still shows the older skeleton in four views.
 
 ### Reuse the trained BAS actions
 
@@ -42,9 +42,9 @@ retained for 0.55 seconds during occlusion. These are visual heuristics. Camera 
 similar objects, or occlusion may affect results.
 
 For an instruction such as “Verify the seal is intact”, “Pick up the white box” or
-“Throw the red box into the designated net”, the dashboard waits for **Confirm performed
-by crew**. The session log distinguishes crew and model completion. These steps need
-the interactive dashboard. The classification of an examination gesture alone cannot
+“Throw the red box into the designated net”, the monitor waits for **Confirm the crew
+did this**. The session log distinguishes crew and model completion. These steps need
+the monitor, not `--headless`. The classification of an examination gesture alone cannot
 establish the result of a check. Write the result as a separate line.
 
 ### Name your own objects (pick, move, place anything)
@@ -61,10 +61,10 @@ only the objects do.
 
    | Sentence | The camera must show |
    |---|---|
-   | Pick up the laptop [from rack a] | a hand or forearm on the laptop while it leaves where it rested |
-   | Move the laptop | the held laptop travelled one object size |
-   | Place the laptop in rack b | the laptop at rest in rack b for 1 s, no hand on it |
-   | anything else ("Check the laptop powers on") | nothing: **Confirm performed by crew** |
+   | Pick up the laptop [from rack a] | a hand or forearm on the laptop once it has left where it rested |
+   | Move the laptop | the laptop travelled one object size while a hand stayed on it |
+   | Place the laptop in rack b | last touched inside rack b, the hand then seen moving clear, the laptop at rest there for 1 s |
+   | anything else ("Check the laptop powers on") | nothing: **Confirm the crew did this** |
 
    Either hand counts. A sentence that only *sounds* like an action ("Take a photo of the
    laptop", "Set the timer to 10 minutes") is refused with a hint; start the line with
@@ -89,9 +89,9 @@ only the objects do.
    were unstable. Label frames spread over the whole video, with the object partly hidden by
    a hand in some of them.
 
-One-shot events: a pick, move or place seen while an earlier step (a crew-confirmed check,
-say) is still expected is held, the crew is asked to correct the order, and the event is
-offered again as soon as its step becomes the expected one.
+A hand the tracker loses is unknown, not absent: drift is never a move, and a place waits
+until the hand is actually seen clear. A pick, move or place performed before its step is due
+holds the run, is not counted later, and has to be performed again when its step comes up.
 
 Limits: one camera cannot separate touching from passing in front; an object the detector
 loses is not tracked; a hand beside a placed object delays the place confirmation. Each
@@ -133,7 +133,7 @@ From `sih-har-isro`, run the recorder once per take, build pose sequences, then 
 
 Record with Space. Use the number keys to label the first nine steps or the bracket keys to move through the list. Save with Q. The trainer writes the configured checkpoint and records the project ID. The runner also accepts an existing compatible checkpoint that records matching class IDs. Check that the labels in an older checkpoint refer to the same actions. Changing the cue text requires only a restart. Changing which action a label represents requires matching training data and weights.
 
-The pose classifier tracks camera-visible actions represented in its training data. `pose132` is the general pose input. The existing `pose132+obj11` layout uses the BAS payload channels. A procedure that depends on new objects or signals invisible to the camera may require additional perception features and training.
+The pose classifier tracks camera-visible actions represented in its training data. `pose132` is the general pose input. The `pose132+obj11` layout adds the BAS payload channels. The built-in procedure uses `case132+obj11`, which measures from the payload case and needs it in view. A procedure that depends on new objects or signals invisible to the camera may require additional perception features and training.
 
 ## Choose the voice
 

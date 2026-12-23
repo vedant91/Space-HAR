@@ -9,7 +9,7 @@ camera frame with the perceived body and boxes, plus the side panel with the
 line the voice system speaks.
 
     python tools/render_har_video.py --video ../testing-videos/test-har-3.mp4 \
-        --out ../testing-videos/test-har3_monitor.mp4 [--show-3d-panel]
+        --out ../testing-videos/test-har3_monitor.mp4
 
 Frame timestamps come from the file (frame / fps), not the wall clock, so the
 result does not depend on how fast this machine renders.
@@ -40,10 +40,10 @@ def main() -> None:
     ap.add_argument("--project", type=Path, help="Project JSON for the monitor overlay")
     ap.add_argument("--lstm", default=None, help="checkpoint to serve (default: the promoted model)")
     ap.add_argument("--show-3d-panel", action="store_true",
-                    help="load HMR3DNet as the 3D fallback when MediaPipe loses the body")
+                    help="with --viz-3d blazepose: load HMR3DNet as the 3D fallback when MediaPipe loses the body")
     ap.add_argument("--detector-weights", help="YOLO payload checkpoint for this render")
-    ap.add_argument("--viz-3d", choices=["blazepose", "hmr", "lift", "refined"], default="blazepose",
-                    help="3D view source: BlazePose world, skeleton-only lift, fused HMR depth, or refined BAS pose")
+    ap.add_argument("--viz-3d", choices=["body", "blazepose", "hmr", "lift", "refined"], default="body",
+                    help="3D view source: a posed 3D body (default), BlazePose world, skeleton-only lift, fused HMR depth, or refined BAS pose")
     ap.add_argument("--max-frames", type=int, default=0)
     args = ap.parse_args()
     if args.project and args.lstm:
