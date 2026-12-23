@@ -16,6 +16,7 @@ from __future__ import annotations
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from itertools import count
 import logging
 import math
 
@@ -23,14 +24,15 @@ import cv2
 import numpy as np
 
 from pipeline import vision_pose
-from pipeline.body3d import (L_EL, L_HIP, L_KN, L_SH, L_TOE, L_WR, NJ, R_EL, R_HIP, R_SH, R_WR, BodyMesh, Lifter, body_unit, mesh,
+from pipeline.body3d import (L_EL, L_HIP, L_KN, L_SH, L_TOE, L_WR, NJ, R_EL, R_HIP, R_SH, R_WR, BodyMesh, Lifter, body_unit, firm, mesh,
                              render_mesh)
 from pipeline.pose_viz import C_LEFT, C_MID, C_RIGHT, Camera3D, OneEuro, render_scene_3d
 
 logger = logging.getLogger(__name__)
 
 SEEN = 0.2                       # joint confidence that counts as observed
-HOLD_S = 0.4                     # a joint or person that drops out is kept this long
+HOLD_S = 0.4                     # a joint or person that drops out is kept this long,
+HOLD_LOOKS = 2.5                 # but on a slow machine for at least this many searches: two may miss them
 CHECK_S, DOUBT_S = 1.0, 3.0      # whether a followed person is really there is checked again after, and doubted without success for
 STALE_S = 1.0                    # bodies of a search that took longer than this are not drawn any more
 CUT = 25                         # mean change of a thumbnail (0-255) that means another shot; motion stays below
@@ -83,6 +85,8 @@ class Shown:
     normals: np.ndarray
     solid: np.ndarray                                     # per vertex 0..1: hangs on joints that were seen
     mesh: BodyMesh
+    id: int                                               # stays with the person while they are followed
+    turn: list                                            # which way the hands point, for BodyMesh.bones()
 
     def hand_centre(self, side):
         """Middle of the hand: just past the wrist along the forearm. (On 40 labelled spacesuit frames this
@@ -93,9 +97,11 @@ class Shown:
 
 class Person:
     """One followed body, in pixels of the frame."""
+    numbers = count(1)
+    hold = HOLD_S
 
     def __init__(self, width):
-        self.width = width
+        self.width, self.id = width, next(self.numbers)
         self.xy, self.seen_at = np.zeros((17, 2)), np.full(17, -1e9)
         self.flat, self.solid = OneEuro(1.5, 8.0), OneEuro(0.7, 3.0)
         self.last, self.hits = None, 0
@@ -114,7 +120,7 @@ class Person:
         self.last, self.hits = t, self.hits + 1
 
     def visible(self, t):
-        return t - self.seen_at <= HOLD_S
+        return t - self.seen_at <= self.hold
 
     def last_seen(self):
         """17x3 joints as of the last sighting, however long ago that was."""
@@ -158,7 +164,8 @@ class Person:
                 continue
             flat, arm = knuckles.mean(0) - self.joints[w, :2], self.joints[w] - self.joints[e]
             turn.append(np.r_[flat, arm[2] / max(np.linalg.norm(arm[:2]), 1e-6) * np.linalg.norm(flat)])
-        return Shown(t, self.joints, visible, self.unit, tuple(self.hands), self.outfit(), *m.pose(self.joints, turn), m.seen(visible), m)
+        return Shown(t, self.joints, visible, self.unit, tuple(self.hands), self.outfit(), *m.pose(self.joints, turn), m.seen(visible), m,
+                     self.id, turn)
 
 
 class BodyView:
@@ -184,6 +191,7 @@ class BodyView:
     def reset(self):
         self.finish()
         self._shown, self.now, self._cam, self._last = (), 0.0, None, None
+        self.searched = None                              # time of the newest frame whose search has finished
         self._forget()
 
     def _forget(self):
@@ -214,6 +222,7 @@ class BodyView:
         if job is None:
             return
         self._shown = job.result()
+        self.searched = self.t
         if self._shown and not self.shown() and not self._slow:
             self._slow = True
             logger.warning("Finding the bodies takes longer than %g s here, so they are not drawn. --viz-3d blazepose is lighter.", STALE_S)
@@ -268,6 +277,9 @@ class BodyView:
         cut = last is not None and cv2.absdiff(last, self._last).mean() > CUT
         if cut or (self.t is not None and t <= self.t):
             self._forget()                                # another shot, or the video was restarted
+        hold = HOLD_S if self.t is None else max(HOLD_S, min(HOLD_LOOKS * (t - self.t), .9 * STALE_S))
+        for person in self.people:
+            person.hold = hold
         found, views, ours = self._look(bgr)
         pairs = []
         for i, person in enumerate(self.people):
@@ -291,7 +303,7 @@ class BodyView:
                 self.people[-1].observe(p, t)
                 self.people[-1].sure, self.people[-1].sure_at = 1, t
         lead = self.people[0] if self.people else None    # stays in the lead until someone is clearly larger
-        self.people = [p for p in self.people if t - p.last <= HOLD_S and t - p.sure_at <= DOUBT_S]
+        self.people = [p for p in self.people if t - p.last <= hold and t - p.sure_at <= DOUBT_S]
         self.people.sort(key=lambda p: -np.ptp(p.xy[p.visible(t)], axis=0).max() * (1.2 if p is lead else 1))
         self.t, self.frame = t, self.frame + 1
         for person in self.people:
@@ -429,6 +441,20 @@ class BodyView:
             flat[i] = c[0] / w, c[1] / h, flat[(15, 16)[k], 2], conf[(L_WR, R_WR)[k]]
             solid[i] = *self._to_scene(p, [[*c, p.joints[(L_WR, R_WR)[k], 2]]], size)[0], conf[(L_WR, R_WR)[k]]
         return flat, solid
+
+    def export(self, size):
+        """The bodies as plain lists for the monitor page (gui/web), which poses its own finer mesh with them.
+        `bones` and `joints` are in the metres of _to_scene; a picture point is x * unit + w / 2, h / 2 - y * unit."""
+        out, flip = [], np.array([1, -1, -1])
+        for p in self.shown():
+            M, R = p.mesh.bones(p.joints, p.turn)
+            M[:, :, 3] = self._to_scene(p, M[:, :, 3], size)
+            M[:, :, :3] *= flip[:, None] / p.unit
+            out.append({"id": p.id, "outfit": p.outfit, "unit": round(p.unit, 3), "bones": M.ravel().round(5).tolist(),
+                        "turns": (R * flip[:, None]).ravel().round(4).tolist(), "firm": firm(p.visible).tolist(),
+                        "joints": self._to_scene(p, p.joints, size).round(4).tolist(), "seen": p.visible.tolist(),
+                        "hands": [None if h is None else h.round(3).tolist() for h in p.hands]})
+        return out
 
     def scene(self, canvas, size, objects=(), task=(), yaw=-32.0, caption=""):
         """The same bodies in a 3D room seen from `yaw` degrees to the side. size: video frame (w, h)."""

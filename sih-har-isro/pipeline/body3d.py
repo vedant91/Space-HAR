@@ -103,8 +103,8 @@ class Lifter:
 class BodyMesh:
     """Rest mesh, skin weights and colours for one outfit ("crew" or "suit")."""
 
-    def __init__(self, outfit: str = "crew"):
-        with np.load(MESH) as z:
+    def __init__(self, outfit: str = "crew", path=MESH):
+        with np.load(path) as z:
             if f"{outfit}_v" not in z:
                 raise ValueError(f"unknown outfit {outfit!r}")
             self.v, self.n, self.color, self.faces, self.bone_ix, self.bone_w = (
@@ -122,8 +122,9 @@ class BodyMesh:
         self.bone_w = np.c_[self.bone_w - shared * (self.bone_ix[..., None] == BENDS[k][:, None]).any(-1), 2 * shared]
         self.bone_ix = np.c_[self.bone_ix, len(BONES) + k]
 
-    def pose(self, joints, hand_dirs=None):
-        """19x3 joints (any unit) -> vertices and normals in the same unit."""
+    def bones(self, joints, hand_dirs=None):
+        """19x3 joints (any unit) -> per bone and helper bone the 3x4 matrix that moves its vertices and the 3x3 one that
+        turns its normals. gui/web skins on the graphics card with these, pose() here."""
         rest, now = self._rest, _bone_frames(np.asarray(joints, float), hand_dirs)
         unit = body_unit(joints)                       # joint units per metre: sets limb thickness
         M = np.empty((len(BONES) + len(BENDS), 3, 4), np.float32)
@@ -139,6 +140,11 @@ class BodyMesh:
             R[i] = half[i - len(BONES)]
             M[i, :, :3] = unit * R[i]
             M[i, :, 3] = now[child][0] - M[i, :, :3] @ rest[child][0]
+        return M, R
+
+    def pose(self, joints, hand_dirs=None):
+        """19x3 joints (any unit) -> vertices and normals in the same unit."""
+        M, R = self.bones(joints, hand_dirs)
         blend = np.einsum("vk,vkij->vij", self.bone_w, M[self.bone_ix])
         verts = np.einsum("vij,vj->vi", blend[..., :3], self.v) + blend[..., 3]
         normals = np.einsum("vk,vkij,vj->vi", self.bone_w, R[self.bone_ix], self.n)
@@ -146,8 +152,13 @@ class BodyMesh:
 
     def seen(self, observed):
         """Per-vertex 0..1: how much of the vertex hangs on joints that were observed."""
-        ok = np.array([all(any(observed[j] for j in group) for group in need) for need in SEEN], np.float32)
-        return (self.bone_w * np.append(ok, ok[BENDS[:, 1]])[self.bone_ix]).sum(1)
+        return (self.bone_w * firm(observed)[self.bone_ix]).sum(1)
+
+
+def firm(observed):
+    """1 for each bone and helper bone whose joints were observed, 0 for those that are guessed."""
+    ok = np.array([all(any(observed[j] for j in group) for group in need) for need in SEEN], np.float32)
+    return np.append(ok, ok[BENDS[:, 1]])
 
 
 @lru_cache(maxsize=2)

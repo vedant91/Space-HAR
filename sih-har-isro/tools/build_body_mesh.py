@@ -54,12 +54,14 @@ def _limbs(side, suit):
     p = lambda j: REST[j + (side == "r")]
     g = 1.42 if suit else 1.0
     sh, el, wr, hip, kn, an, toe = map(p, (L_SH, L_EL, L_WR, L_HIP, L_KN, L_AN, L_TOE))
+    heel, ball, shoe = an + (0, .05, .04), toe + (0, .002, .02), DARK if suit else CLAY
     parts = [("uarm", _cone(sh, el, .056 * g, .043 * g), CLAY), ("farm", _cone(el, el + .35 * (wr - el), .043 * g, .045 * g), CLAY),
              ("farm", _cone(el + .35 * (wr - el), wr, .045 * g, .029 * g), CLAY),
              ("thigh", _cone(hip, kn, .085 * (g * .92), .055 * g), CLAY),
              ("shin", _cone(kn, kn + .33 * (an - kn), .053 * g, .057 * g), CLAY),
              ("shin", _cone(kn + .33 * (an - kn), an, .057 * g, .037 * g), CLAY),
-             ("foot", _cone(an + (0, .02, .02), toe, .042 * g, .032 * g), DARK if suit else CLAY)]
+             ("foot", _cone(an, heel, .040 * g, .040 * g), shoe), ("foot", _cone(heel, ball, .038 * g, .041 * g), shoe),
+             ("foot", _cone(ball, ball + (.004, .004, -.05), .041 * g, .034 * g), shoe)]
     if suit:
         d = (wr - el) / np.linalg.norm(wr - el)
         parts += [("farm", _cone(wr - .035 * d, wr - .01 * d, .054, .054), TRIM)]
@@ -101,11 +103,11 @@ def _trunk(suit):
             ("head", _ball((0, -.675, .0), (.150, .165, .160)), CLAY), ("head", _ball((0, -.665, -.045), (.128, .125, .135)), GOLD)]
 
 
-def _surface(parts, cell, blend):
+def _surface(parts, cell, blend, hand):
     """Smooth union of the parts -> (vertices, quads, normals) by surface nets."""
     field = lambda p: -blend * _lse([-f(p) / blend for _, f, _ in parts])
     lo, hi = REST.min(0) - .35, REST.max(0) + .35
-    if cell < .01:                                     # one hand: a small box around it
+    if hand:                                           # a small box around it
         c = parts[0][1]
         wr = REST[L_WR] if c(REST[L_WR][None])[0] < 0 else REST[R_WR]
         lo, hi = wr - .24, wr + .24
@@ -162,13 +164,15 @@ def _gradient(field, p, h=1e-3):
     return g / np.maximum(np.linalg.norm(g, axis=-1, keepdims=True), 1e-9)
 
 
-def build(outfit):
+def build(outfit, fine):
+    """fine: for the monitor page, whose graphics card poses it. The other one is posed and drawn by numpy."""
     suit = outfit == "suit"
     body = _trunk(suit) + _limbs("l", suit) + _limbs("r", suit)
-    chunks = [(body, .029 if suit else .023, .022)] + [(_hand(s, suit), .0095 if suit else .0085, .005) for s in "lr"]
+    cells = (.0125, .0052) if fine else (.029, .0095) if suit else (.023, .0085)
+    chunks = [(body, cells[0], .022, False)] + [(_hand(s, suit), cells[1], .005, True) for s in "lr"]
     V, F, W, C, N, base = [], [], [], [], [], 0
-    for parts, cell, blend in chunks:
-        v, q, n = _surface(parts, cell, blend)
+    for parts, cell, blend, hand in chunks:
+        v, q, n = _surface(parts, cell, blend, hand)
         d = np.stack([f(v) for _, f, _ in parts], 1)
         w = np.zeros((len(v), len(BONES)))
         soft = np.exp(-(d - d.min(1, keepdims=True)) / .022)
@@ -188,5 +192,6 @@ def build(outfit):
 
 
 if __name__ == "__main__":
-    np.savez_compressed(MESH, **{f"{o}_{k}": a for o in ("crew", "suit") for k, a in build(o).items()})
-    print(f"wrote {MESH} ({MESH.stat().st_size / 1e6:.2f} MB)")
+    for path, fine in ((MESH, False), (MESH.with_name("body_mesh_fine.npz"), True)):
+        np.savez_compressed(path, **{f"{o}_{k}": a for o in ("crew", "suit") for k, a in build(o, fine).items()})
+        print(f"wrote {path} ({path.stat().st_size / 1e6:.2f} MB)")

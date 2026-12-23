@@ -3,6 +3,7 @@
 What must hold: a joint that was seen stays where it was seen, a guessed joint is
 marked as guessed, and nothing here ever reaches the step classifier.
 """
+import json
 import pickle
 import queue
 import threading
@@ -163,7 +164,8 @@ def test_body_view_follows_a_person_and_lets_go():
     v.eyes.now = []
     v.update(frame, .08 + HOLD_S / 2)
     assert v.shown()                                      # a short gap is bridged
-    v.update(frame, .08 + HOLD_S + .01)
+    for ms in range(320, 540, 40):                        # searched 25 times a second and gone for longer than HOLD_S
+        v.update(frame, ms / 1000)
     assert not v.shown() and v.landmarks(SIZE) == (None, None)
 
 
@@ -553,6 +555,17 @@ def test_training_never_shows_a_guess_as_seen():
     assert flags(np.array([[0, 0, .95]]), 1) == 3
 
 
+def test_a_slow_machine_keeps_a_person_through_two_missed_searches():
+    """Four searches a second, as beside other work: one blind search must not make the body vanish."""
+    p = person()[0]
+    v = view_of(p, frames=4, fps=4)
+    v.eyes.now = []
+    frame = np.zeros((SIZE[1], SIZE[0], 3), np.uint8)
+    for i, there in ((4, True), (5, True), (6, False)):
+        v.update(frame, i / 4)
+        assert bool(v.shown()) == there
+
+
 # ── in the monitor ───────────────────────────────────────────────────────
 
 @pytest.fixture
@@ -623,3 +636,33 @@ def test_a_live_camera_never_waits_for_the_body(monitor, monkeypatch):
     p.run()
     assert ended_early == [False] and time.monotonic() - start < 50
     assert sum(kind == "frame" for kind, _ in p.gui_queue.queue) == 6
+
+
+def test_the_web_monitor_records_every_frame_and_shows_the_body(monitor, monkeypatch):
+    """The page's picture comes from the player, the body from the analysis; neither waits for the other."""
+    from gui.monitor import Monitor
+    p, shot, sent, recorded = monitor("body", FakeEyes(person()[0])), rendered(), [], []
+
+    class Film:
+        i = 0
+        isOpened, release, set, get = lambda self: True, lambda self: None, lambda self, *a: True, lambda self, what: 25.0
+
+        def read(self):
+            self.i += 1
+            return self.i <= 30, shot.copy()
+
+    class Recorder:
+        write, release = lambda self, f: recorded.append(f.shape), lambda self: recorded.append("closed")
+    monkeypatch.setattr(cv2, "VideoCapture", lambda source: Film())
+    page = Monitor(port=0)
+    monkeypatch.setattr(page, "_send", lambda kind, payload: sent.append((kind, payload)))
+    p.source, p.monitor, p.gui_queue, p.video_writer = "clip.mp4", page, page, Recorder()
+    try:
+        p.run()
+    finally:
+        page.close()
+    assert recorded == [(SIZE[1], SIZE[0], 3)] * 30 + ["closed"]
+    states = [json.loads(payload) for kind, payload in sent if kind == 2]
+    assert sum(kind == 1 for kind, _ in sent) == 30 and 0 < len(states)
+    body = next(s["people"][0] for s in reversed(states) if s.get("people"))
+    assert len(body["bones"]) == 24 * 12 and len(body["turns"]) == 24 * 9 and len(body["firm"]) == 24 and len(body["joints"]) == 19

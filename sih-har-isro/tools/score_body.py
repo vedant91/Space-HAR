@@ -73,6 +73,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--clips", type=Path, help="folder with kling.mp4, cabin.mp4, pika.mp4, minimax.mp4 and gemini.mp4")
     ap.add_argument("--lead", type=int, default=12, help="frames to follow before each labelled one")
+    ap.add_argument("--rate", type=float, help="search only this often a second, as the live monitor does, and follow for 3 s; "
+                                               "by default every frame is searched")
     ap.add_argument("--only", nargs="*", help="names of clips to score")
     ap.add_argument("--network", type=Path, nargs="?", const=WEIGHTS, help="score our own joint network alone (default: the shipped weights)")
     a = ap.parse_args()
@@ -87,11 +89,14 @@ def main():
         labels = {int(i): label for i, label in clip["frames"].items()}
         cap, own = cv2.VideoCapture(str(path)), Counter()
         fps, last = cap.get(cv2.CAP_PROP_FPS), None
+        step = max(1, round(fps / a.rate)) if a.rate else 1
+        lead = round(3 * fps) if a.rate else a.lead
         for i in range(max(labels) + 1):
-            if not any(i <= f <= i + a.lead for f in labels):
+            ahead = min(f for f in labels if f >= i) - i
+            if ahead > lead or ahead % step:
                 cap.grab()
                 continue
-            if last != i - 1:
+            if last is None or i - last > 2 * step:
                 view.reset()
             last = i
             ok, frame = cap.read()

@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Experiment monitor</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/monitor.css">
+<script type="module" src="/monitor.js"></script>
+</head>
+<body>
+<canvas id="space" aria-hidden="true"></canvas>
+<canvas id="marks" aria-hidden="true"></canvas>
+
+<header>
+  <h1 id="title">Experiment monitor</h1>
+  <p id="clock" aria-label="Time since the start">0:00</p>
+  <ul id="health"></ul>
+  <nav id="controls" hidden>
+    <button id="again" type="button">Play again</button>
+    <button id="open" type="button">Open video</button>
+    <button id="camera" type="button">Use camera</button>
+    <button id="full" type="button">Full screen</button>
+    <input id="file" type="file" accept=".mp4,.mov,.m4v,.avi,.mkv,.webm" hidden>
+  </nav>
+</header>
+
+<section id="video" aria-label="Camera picture">
+  <p id="message" role="status">Connecting</p>
+</section>
+
+<fieldset id="layers">
+  <legend>Draw on the person</legend>
+  <label><input type="radio" name="layer" value="both" checked><span>Body and skeleton</span></label>
+  <label><input type="radio" name="layer" value="body"><span>Body</span></label>
+  <label><input type="radio" name="layer" value="skeleton"><span>Skeleton</span></label>
+</fieldset>
+
+<section id="now" aria-live="polite">
+  <p id="count"></p>
+  <h2 id="step"></h2>
+  <p id="what"></p>
+  <button id="confirm" type="button" hidden>Confirm the crew did this</button>
+</section>
+
+<section id="seen">
+  <dl id="facts"></dl>
+  <ol id="log" aria-label="What happened"></ol>
+</section>
+
+<section id="body" aria-label="3D body. Drag to turn it, scroll to zoom, double-click to reset.">
+  <p id="nobody"></p>
+</section>
+
+<ol id="steps" aria-label="Procedure"></ol>
+</body>
+</html>
