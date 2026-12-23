@@ -60,6 +60,7 @@ from pipeline.features import (  # noqa: E402
 from pipeline.provenance import (  # noqa: E402
     DETECTOR_KEYS, code_revision, contract_mismatch, detector_contract, sha256_file,
 )
+from pipeline.step_reader import StepReader  # noqa: E402
 
 NUM_LANDMARKS = 33
 # Landmarks whose accuracy actually matters for this protocol: the arms drive
@@ -94,6 +95,7 @@ class LSTMRunner:
         self.model.load_state_dict(ckpt["model_state"])
         self.model.eval()
         self.idx_to_label = {int(k): int(v) for k, v in ckpt.get("idx_to_label", {}).items()}
+        self.reader = StepReader(payload_procedure=ckpt.get("project_id") is None)
         self.train_val_acc = float(ckpt.get("val_acc", 0.0))
         self.feature_dim = int(ckpt["feature_dim"])
         # What this checkpoint was trained on. A checkpoint with no recorded
@@ -110,14 +112,12 @@ class LSTMRunner:
                   f"({self.feature_dim}-dim), not the deployed {MODEL_FEATURE_DIM}-dim layout")
 
     def predict(self, window: np.ndarray):
-        """(T, F) -> (step_id, confidence)."""
+        """(T, F) -> (step_id, confidence, entropy), as the live app reads it. Windows
+        of one take in order; self.reader.reset() before the next."""
         x = self.torch.from_numpy(window[None, ...].astype(np.float32))
         with self.torch.no_grad():
-            logits = self.model(x)
-            probs = self.torch.softmax(logits, dim=1)[0]
-            conf, idx = probs.max(0)
-        idx = int(idx.item())
-        return int(self.idx_to_label.get(idx, idx + 1)), float(conf.item())
+            probs = self.torch.softmax(self.model(x), dim=1)[0].numpy()
+        return self.reader.read(window, probs, self.idx_to_label, self.contract["feature_layout"])
 
 
 # ── per-take evaluation ──────────────────────────────────────────────────────
@@ -380,10 +380,11 @@ def _step_accuracy(runner: LSTMRunner, mp_poses: np.ndarray,
     for name, source in (("real", mp_poses), ("oracle", gt_poses)):
         correct = total = confident = 0
         confusion = defaultdict(int)
+        runner.reader.reset()
         for window, truth in windows(source, labels, stride=stride, purity=WINDOW_PURITY,
                                      sample_every=runner.contract["sample_every"],
                                      timestamps=stamps):
-            pred, conf = runner.predict(window)
+            pred, conf, _ = runner.predict(window)
             total += 1
             if conf >= STEP_CONFIDENCE_THRESHOLD:
                 confident += 1
@@ -424,10 +425,10 @@ def _protocol_outcome(runner: LSTMRunner, mp_poses: np.ndarray,
 
     # One prediction per sample entering the window, exactly as the live
     # pipeline feeds its state machine.
+    runner.reader.reset()
     for window, _ in windows(mp_poses, None, stride=1, purity=0.0,
                              sample_every=runner.contract["sample_every"], timestamps=stamps):
-        pred, conf = runner.predict(window)
-        sm.feed_prediction(pred, conf)
+        sm.feed_prediction(*runner.predict(window))
 
     summary = sm.get_status_summary()
     return {

@@ -28,7 +28,18 @@ def list_depth_takes(root, work):
     return data
 
 
-def train(dataset, work, epochs, device, initial_weights=DEFAULT_WEIGHTS, imgsz=448, workers=0):
+def mix(initial, trained, share, out):
+    """`share` of the trained weights and the rest of those it started from. The new
+    pictures show few scenes; what the finder knew of others is kept this way."""
+    old, new = (torch.load(p, map_location="cpu", weights_only=False) for p in (initial, trained))
+    before = (old.get("ema") or old["model"]).float().state_dict()
+    model = (new.get("ema") or new["model"]).float()
+    model.load_state_dict({k: v if not v.is_floating_point() else (1 - share) * before[k] + share * v
+                           for k, v in model.state_dict().items()})
+    torch.save({**new, "model": model.half(), "ema": None}, out)
+
+
+def train(dataset, work, epochs, device, initial_weights=DEFAULT_WEIGHTS, imgsz=448, workers=0, share=1.0):
     """`dataset`: a data.yaml from tools/export_yolo_labels.py, or a folder from export_depth_takes.py."""
     from ultralytics import YOLO
     work.mkdir(parents=True, exist_ok=True)
@@ -39,6 +50,9 @@ def train(dataset, work, epochs, device, initial_weights=DEFAULT_WEIGHTS, imgsz=
                 lr0=0.001, freeze=6, degrees=20, mosaic=0.4, close_mosaic=3,
                 project=str(work.resolve()), name="payload", plots=False, verbose=False)
     print(f"Validation-selected weights: {model.trainer.best}")
+    if share < 1.0:
+        mix(initial_weights, model.trainer.best, share, work / "mixed.pt")
+        print(f"{share:.0%} of them mixed with {initial_weights}: {work / 'mixed.pt'}")
 
 
 if __name__ == "__main__":
@@ -51,5 +65,7 @@ if __name__ == "__main__":
     ap.add_argument("--init", type=Path, default=DEFAULT_WEIGHTS)
     ap.add_argument("--imgsz", type=int, default=448, help="The detector also runs at this size once trained")
     ap.add_argument("--workers", type=int, default=0, help="Image-loading processes")
+    ap.add_argument("--mix", type=float, default=1.0,
+                    help="Also write mixed.pt: this share of the new weights, the rest from --init")
     args = ap.parse_args()
-    train(args.dataset, args.work, args.epochs, args.device, args.init, args.imgsz, args.workers)
+    train(args.dataset, args.work, args.epochs, args.device, args.init, args.imgsz, args.workers, args.mix)

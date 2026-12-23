@@ -55,6 +55,7 @@ from pipeline.features import (
 )
 from pipeline.provenance import DETECTOR_KEYS, contract_mismatch, detector_contract
 from pipeline.state_machine import ExperimentStateMachine, StepRecord
+from pipeline.step_reader import StepReader
 from pipeline.voice_alert import VoiceAlertSystem
 from pipeline.logger import ExperimentLogger
 from pipeline.hsv_detector import HSVBoxDetector, Detection
@@ -502,6 +503,7 @@ class HARPipeline:
         # samples out on a fixed sample_every/FPS clock. Built after
         # _load_models() so it uses the loaded model's contract.
         self.skeleton_buffer = SampleWindow(SEQUENCE_WINDOW, self.sample_every, FPS)
+        self.step_reader = StepReader(payload_procedure=self.project is None)
         # ── Frame-stack buffer (for the optional CNN ensemble signal) ──
         # Only populated when enable_cnn_ensemble — zero cost otherwise.
         self.frame_stack_buffer: Deque[np.ndarray] = deque(maxlen=CNN_NUM_FRAMES_IN)
@@ -889,51 +891,21 @@ class HARPipeline:
 
         seq = self.skeleton_buffer.array()                   # (T, features)
         x = seq[np.newaxis, ...].astype(np.float32)          # (1, T, features)
-
-        # ── ONNX Runtime path (faster) ──────────────────────
-        if self.lstm_ort_sess is not None:
+        if self.lstm_ort_sess is not None:                   # ONNX Runtime, faster
             input_name = self.lstm_ort_sess.get_inputs()[0].name
-            logits = self.lstm_ort_sess.run(None, {input_name: x})[0]
-            probs = self._softmax(logits[0])
-            cls_idx = int(np.argmax(probs))
-            conf = float(probs[cls_idx])
-            step_id = self._lstm_label_map.get(cls_idx, cls_idx + 1)
-            if isinstance(step_id, str):
-                step_id = int(step_id)
-            return int(step_id), conf, self._entropy(probs)
-
-        # ── PyTorch fallback ─────────────────────────────────
-        if self.lstm_model is None:
+            probs = self._softmax(self.lstm_ort_sess.run(None, {input_name: x})[0][0])
+        elif self.lstm_model is not None:
+            with torch.no_grad():
+                probs = torch.softmax(self.lstm_model(torch.from_numpy(x)), dim=1)[0].cpu().numpy()
+        else:
             return 0, 0.0, 0.0
-
-        x_t = torch.from_numpy(x)
-        with torch.no_grad():
-            logits = self.lstm_model(x_t)
-            probs = torch.softmax(logits, dim=1)[0]
-            conf, cls_idx = probs.max(0)
-            conf = conf.item()
-            cls_idx = cls_idx.item()
-            entropy = self._entropy(probs.cpu().numpy())
-
-        step_id = self._lstm_label_map.get(cls_idx, cls_idx + 1)
-        if isinstance(step_id, str):
-            step_id = int(step_id)
-        return int(step_id), conf, entropy
+        return self.step_reader.read(seq, probs, self._lstm_label_map, self.feature_layout)
 
     @staticmethod
     def _softmax(x):
         """NumPy softmax for ONNX path."""
         e = np.exp(x - np.max(x))
         return e / e.sum()
-
-    @staticmethod
-    def _entropy(probs) -> float:
-        """Shannon entropy in nats. 0.0 for a one-hot distribution, ln(N) for
-        uniform over N classes. eps guards log(0) on a hard 0/1 probability
-        (float softmax output can round exactly to 0.0)."""
-        p = np.asarray(probs, dtype=np.float64)
-        eps = 1e-12
-        return float(-np.sum(p * np.log(p + eps)))
 
     # ── Optional CNN ensemble signal (off by default, see config) ───────────
 
@@ -1332,6 +1304,7 @@ class HARPipeline:
         self._observed_pose = None
         self._prev_dets = None            # first frame of a trial gets no pose hint
         self.skeleton_buffer.clear()
+        self.step_reader.reset()
         self.frame_stack_buffer.clear()
         self._times.clear()
         if self.mp_wrapper is not None:

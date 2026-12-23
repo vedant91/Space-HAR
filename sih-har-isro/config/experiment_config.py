@@ -175,7 +175,8 @@ CNN_ONNX_PATH  = os.path.join(MODEL_DIR, "activity_cnn.onnx")
 # lstm_classifier.pt is the stale pre-object-features checkpoint (132-dim,
 # val_acc=1.0 from a leaky split - this is the "shipped model is at chance"
 # one). lstm_blender_core.pt is the honest by-take-split retrain on the
-# current 143-dim pose+object contract (val_acc=0.73).
+# current 143-dim pose+object contract; since 2026-12-23 trained on the
+# corrected twin (docs/bas-perception.md, "Naming the step").
 LSTM_PATH = os.path.join(MODEL_DIR, "lstm_blender_core.pt")
 LSTM_ONNX_PATH = os.path.join(MODEL_DIR, "lstm_classifier.onnx")  # ONNX for CPU inference
 # DETECTOR_BACKEND below picks HSV vs the trained YOLOv8 box detector.
@@ -202,7 +203,8 @@ MODEL_FEATURE_DIM = SKELETON_FEATURES + OBJECT_FEATURES   # the MODEL input cont
 # The layout the live pipeline builds and expects its model to be trained on.
 # Names and dims live in pipeline/features.py ("pose132" is the legacy
 # pose-only layout of every checkpoint written before layouts were recorded).
-FEATURE_LAYOUT = "pose132+obj11"
+# Positions are relative to the payload case; change this and the model together.
+FEATURE_LAYOUT = "case132+obj11"
 # Fraction of a window that must share its majority step label to be used for
 # training or scoring. One value for both, or they disagree about what a
 # window is (build_sequences used 0.75 while evaluate_real used 0.6).

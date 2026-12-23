@@ -20,6 +20,64 @@ One exception: the body network of `feat/skeleton-hmr` (`models/body_pose.pt`) t
 on all takes finished by 22 December, these six included. Scores of it on `crew_train`
 flatter it.
 
+The box finder trains on `cabin`, `gemini`, `pika` and six of the eight NASA clips. All
+five generated clips were looked at while the step model and the finder were chosen, so
+`kling` and `minimax` are no longer an independent score for either.
+
+## Naming the step, 23 December 2026
+
+The monitor named steps that nobody did: on eight NASA clips without a payload, in 86%
+of the samples. The classifier knows eight steps and no "none of them". On the corrected
+renders it was right in 25% of the windows and completed no procedure. Three changes:
+
+1. **Box finder** (`models/yolo_boxes.pt`, `3a08f07f…`), trained further on corrected
+   renders, labelled frames of three generated clips and NASA cabin frames with and
+   without a pasted payload; 60% new weights, 40% old.
+2. **Step model** (`models/lstm_blender_core.pt`, `ba2cd999…`), positions relative to the
+   payload case (`case132+obj11`). It reads arms and boxes only. Training shows the
+   takes turned, mirrored and stretched, and with the two colours exchanged.
+3. **One reader for the app and the scoring tools** (`pipeline/step_reader.py`): no step
+   unless the case is seen in 5 of the 30 samples, and nothing is put down before it was
+   picked up.
+
+| Measured with the shipped app | Before | Now, all 28 takes | Now, six takes not trained on |
+|---|---:|---:|---:|
+| Step windows right (chance 12.5%) | 25.3% | 98.5% | 94.1% |
+| Eight-step procedures completed | 0 of 24 | 24 of 24 | 5 of 5 |
+| Steps confirmed before they began | 0 of 63 | 0 of 210 | 0 of 45 |
+| Payload boxes found | 89.9% | 96.3% | 97.7% |
+| Reported payload boxes that are right | 47.2% | 90.5% | 88.3% |
+| Hidden payload reported anyway | 62.0% | 2.7% | 3.2% |
+| Picks shown within 1.5 s | 73.2% | 91.1% | |
+
+| Footage that is not a render | Before | Now |
+|---|---:|---:|
+| NASA, no payload: samples with a step named | 1871 of 2184 | 0 of 2184 |
+| NASA: steps confirmed by mistake | 11 | 0 |
+| Generated clips: right step named | 68 of 235 | 114 of 235 |
+| Generated clips: wrong step named | not counted | 67 of 235 |
+
+**Limits.** The 28-take column contains 22 training takes. The other six chose the best
+training round, so 94.1% is somewhat flattering too; `runs/crew_test` is not rendered yet.
+The rule thresholds were set on the NASA clips they are reported on. On generated clips
+the step is not reliable: in `cabin` the hand reaches for red between two boxes close
+together and the model says yellow (41 of 48 samples). Putting a box down is seldom seen
+by the carry check (2 of 20). No footage shows an astronaut idle next to the case, so
+nobody knows what is named then. The old scores used the shipped finder of that day; it
+took a server rack for the case in `gemini`, so some of its 68 were luck.
+
+To repeat it, from `sih-har-isro`:
+
+```sh
+python tools/export_yolo_labels.py --help      # labels for the renders
+python tools/export_clip_boxes.py --clips runs/body_benchmark --cabin <NASA frames> --out runs/crew_boxes/real
+python train/train_twin_boxes.py <data.yaml> <work> --epochs 10 --imgsz 640 --mix 0.6
+python tools/build_sequences.py --dataset runs/crew_train --out runs/crew_steps/seq --rack-normalize --open-case-views
+python train/train_lstm.py --data runs/crew_steps/seq --out runs/crew_steps/steps.pt --val-takes 1,8,13,20,28,33
+python tools/promote_model.py runs/crew_steps/steps.pt
+python tools/evaluate_system.py runs/crew_train --out runs/crew_steps/score_all.json --no-speed
+```
+
 ## Which skeleton the decisions should read, 23 December 2026
 
 **Synthetic renders only (corrected suit), development takes.** The live pose stage
@@ -46,7 +104,7 @@ epochs, last weights, mean and range over three random starts.
 | Features relative to | Skeleton | Station clothes (3 takes) | Spacesuit (3 takes) |
 |---|---|---:|---:|
 | the picture | none, boxes only | 71% (70-72) | 68% (68-69) |
-| the body, as shipped (`pose132+obj11`) | MediaPipe | 75% (68-80) | 75% (70-78) |
+| the body, shipped until then (`pose132+obj11`) | MediaPipe | 75% (68-80) | 75% (70-78) |
 | | yolo26s-pose | 93% (92-95) | 67% (64-70) |
 | | true skeleton | 96% (93-100) | 76% (72-80) |
 | the payload case, new (`case132+obj11`) | MediaPipe | 91% (88-93) | 81% (81-82) |
@@ -59,7 +117,7 @@ not train on it. One random start per round, mean over takes:
 | Features relative to | Skeleton | Station clothes (15 takes) | Spacesuit (13 takes) |
 |---|---|---:|---:|
 | the picture | none, boxes only | 68% | 71% |
-| the body, as shipped | MediaPipe | 72% | 74% |
+| the body, shipped until then | MediaPipe | 72% | 74% |
 | | yolo26s-pose | 75% | 73% |
 | the payload case, new | none, boxes only | 79% | 83% |
 | | MediaPipe | 84% | 87% |
@@ -74,11 +132,10 @@ the suit the two are not told apart (-9 to 4). MediaPipe adds 4 points to the bo
 YOLO boxes have no angle, so `pipeline/rack_frame.py` takes its frame from the torso. When
 nobody is found, or the body points at the camera, every feature becomes zero, the boxes'
 too: in 16% of suit frames with yolo26s-pose, 0.2% with MediaPipe. The new layout hangs the
-same 143 numbers on the main box. For the next training: `tools/build_sequences.py
---rack-normalize --layout case132+obj11`. The shipped model keeps its recorded layout.
+same 143 numbers on the main box. The shipped model uses it since 23 December.
 
 Limits: synthetic development takes, exact boxes, one viewpoint. A wrong case detection
-shifts everything, so confirm the gain with the real detector before promoting a model.
+shifts everything; "Naming the step" above has the scores with the real detector.
 
 On 143 frames of real NASA ISS video with hand boxes drawn by an AI model (Claude) before
 any network was run, MediaPipe finds 72 of 154 hands and reports a hand on 43 of 56

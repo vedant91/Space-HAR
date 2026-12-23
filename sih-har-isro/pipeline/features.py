@@ -145,6 +145,21 @@ def build_frame_features(pose: np.ndarray, detections, frame_wh: Tuple[int, int]
     return np.concatenate([pose, obj])
 
 
+# Samples of a 30-sample window that must show the payload case. Windows of the 28 crew
+# takes have at least 12; on 8 NASA clips without a payload, false sightings reach 2.
+CASE_SIGHTINGS = 5
+
+
+def case_in(window: np.ndarray, layout: str) -> bool:
+    """Is the payload case in this window (T, F)? Every step is something done to
+    the case, and the classifier knows no other answer than the steps: without a
+    case it still names one, and is sure of it."""
+    if layout == LEGACY_LAYOUT:
+        return True
+    seen = window[:, SKELETON_FEATURES + _VIS_SLOTS[BOX_LABELS.index("main_box")]] > 0
+    return int(np.count_nonzero(seen)) >= CASE_SIGHTINGS
+
+
 class SampleWindow:
     """The windowing rule, in streaming form.
 
@@ -335,7 +350,7 @@ def _selftest() -> None:
     n = RackFrameNormalizer(angle_ema=0.0, scale_ema=0.0)
     absent = set()
     for k in range(0, 360, 15):
-        f = build_frame_features(_make_pose(90.0 + k).reshape(-1), dets(k, False), wh, n)
+        f = build_frame_features(_make_pose(90.0 + k).reshape(-1), dets(k, False), wh, n, OBJECT_LAYOUT)
         assert f.shape == (MODEL_FEATURE_DIM,)
         absent.add(f[SKELETON_FEATURES + 3:SKELETON_FEATURES + 6].tobytes())
         assert f[SKELETON_FEATURES + 5] == 0.0 and f[SKELETON_FEATURES + 2] == 1.0
@@ -348,14 +363,14 @@ def _selftest() -> None:
     wx, wy = pose[L_WRIST, 0] * wh[0], pose[L_WRIST, 1] * wh[1]
     f = build_frame_features(pose.reshape(-1),
                              [Det(label="red_box", centroid=(wx, wy), rect=_rect_from_line(40.0))],
-                             wh, n)
+                             wh, n, OBJECT_LAYOUT)
     box = f[SKELETON_FEATURES:SKELETON_FEATURES + 2]
     wrist = f[:SKELETON_FEATURES].reshape(NUM_LANDMARKS, 4)[L_WRIST, :2]
     assert np.allclose(box, wrist, atol=1e-6) and abs(f[-2]) < 1e-6, (box, wrist, f[-2])
 
     # 4) No pose -> no transform -> every box absent, every distance ABSENT.
     f = build_frame_features(np.zeros(SKELETON_FEATURES), dets(0.0, True), wh,
-                             RackFrameNormalizer())
+                             RackFrameNormalizer(), OBJECT_LAYOUT)
     assert not np.any(f[:SKELETON_FEATURES])
     assert np.all(f[SKELETON_FEATURES:][_VIS_SLOTS] == 0.0) and np.all(f[-2:] == ABSENT)
 

@@ -133,7 +133,7 @@ From `sih-har-isro`, run the recorder once per take, build pose sequences, then 
 
 Record with Space. Use the number keys to label the first nine steps or the bracket keys to move through the list. Save with Q. The trainer writes the configured checkpoint and records the project ID. The runner also accepts an existing compatible checkpoint that records matching class IDs. Check that the labels in an older checkpoint refer to the same actions. Changing the cue text requires only a restart. Changing which action a label represents requires matching training data and weights.
 
-The pose classifier tracks camera-visible actions represented in its training data. `pose132` is the general pose input. The existing `pose132+obj11` layout uses the BAS payload channels. A procedure that depends on new objects or signals invisible to the camera may require additional perception features and training.
+The pose classifier tracks camera-visible actions represented in its training data. `pose132` is the general pose input. The `pose132+obj11` layout adds the BAS payload channels. The built-in procedure uses `case132+obj11`, which measures from the payload case and needs it in view. A procedure that depends on new objects or signals invisible to the camera may require additional perception features and training.
 
 ## Choose the voice
 

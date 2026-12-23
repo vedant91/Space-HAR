@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from config.experiment_config import MODEL_FEATURE_DIM, SEQUENCE_WINDOW, SKELETON_FEATURES
-from pipeline.features import ABSENT, OBJECT_FEATURES, build_frame_features, windows
+from pipeline.features import ABSENT, OBJECT_FEATURES, build_frame_features, case_in, windows
 from pipeline.rack_frame import (
     L_WRIST, R_WRIST, NUM_LANDMARKS, RackFrameNormalizer, _make_pose, _rect_from_line,
 )
@@ -38,7 +38,7 @@ class TestBoxPresence:
     def test_all_boxes_detected(self):
         norm = RackFrameNormalizer(angle_ema=0.0, scale_ema=0.0)
         pose = _make_pose(90.0).reshape(-1)
-        f = build_frame_features(pose, _dets(True, True, True), WH, norm)
+        f = build_frame_features(pose, _dets(True, True, True), WH, norm, "pose132+obj11")
         assert f.shape == (MODEL_FEATURE_DIM,)
         for label in ("main_box", "red_box", "yellow_box"):
             assert _vis_slots(f, label)[2] == 1.0
@@ -49,7 +49,7 @@ class TestBoxPresence:
     def test_no_boxes_detected(self):
         norm = RackFrameNormalizer(angle_ema=0.0, scale_ema=0.0)
         pose = _make_pose(90.0).reshape(-1)
-        f = build_frame_features(pose, [], WH, norm)
+        f = build_frame_features(pose, [], WH, norm, "pose132+obj11")
         obj = f[SKELETON_FEATURES:]
         assert np.all(obj[[2, 5, 8]] == 0.0)          # every visibility bit off
         assert np.all(obj[[0, 1, 3, 4, 6, 7]] == ABSENT)
@@ -60,7 +60,7 @@ class TestBoxPresence:
         yellow's HSV recall is 0.118 so it is usually the only absent box."""
         norm = RackFrameNormalizer(angle_ema=0.0, scale_ema=0.0)
         pose = _make_pose(90.0).reshape(-1)
-        f = build_frame_features(pose, _dets(True, True, False), WH, norm)
+        f = build_frame_features(pose, _dets(True, True, False), WH, norm, "pose132+obj11")
         assert _vis_slots(f, "main_box")[2] == 1.0
         assert _vis_slots(f, "red_box")[2] == 1.0
         yellow = _vis_slots(f, "yellow_box")
@@ -73,7 +73,7 @@ class TestBoxPresence:
         seen = set()
         for angle in range(0, 360, 20):
             pose = _make_pose(90.0 + angle).reshape(-1)
-            f = build_frame_features(pose, _dets(True, True, False, rect_angle=angle), WH, norm)
+            f = build_frame_features(pose, _dets(True, True, False, rect_angle=angle), WH, norm, "pose132+obj11")
             seen.add(_vis_slots(f, "yellow_box").tobytes())
         assert len(seen) == 1
 
@@ -85,7 +85,7 @@ class TestBoxPresence:
         dets_no_rect = [Det(label="main_box", centroid=(500, 250), rect=None),
                         Det(label="red_box", centroid=(300, 200), rect=None)]
         pose = _make_pose(90.0).reshape(-1)
-        f = build_frame_features(pose, dets_no_rect, WH, norm)
+        f = build_frame_features(pose, dets_no_rect, WH, norm, "pose132+obj11")
         assert f.shape == (MODEL_FEATURE_DIM,)
         assert np.any(f[:SKELETON_FEATURES])          # pose still produced (torso fallback)
         assert _vis_slots(f, "main_box")[2] == 1.0     # box still placed via to_rack_xy
@@ -96,7 +96,7 @@ class TestBoxPresence:
         legacy-layout variant too)."""
         norm = RackFrameNormalizer()
         zero_pose = np.zeros(SKELETON_FEATURES, dtype=np.float32)
-        f = build_frame_features(zero_pose, _dets(True, True, True), WH, norm)
+        f = build_frame_features(zero_pose, _dets(True, True, True), WH, norm, "pose132+obj11")
         assert not np.any(f[:SKELETON_FEATURES])
         assert np.all(f[SKELETON_FEATURES:][[2, 5, 8]] == 0.0)
         assert np.all(f[-2:] == ABSENT)
@@ -146,7 +146,7 @@ class TestPoseInterpolationLatchedState:
         norm = RackFrameNormalizer(angle_ema=0.85, scale_ema=0.90)
         for angle in range(0, 90, 7):
             pose = _make_pose(90.0 + angle).reshape(-1)
-            f = build_frame_features(pose, _dets(True, True, False, rect_angle=angle), WH, norm)
+            f = build_frame_features(pose, _dets(True, True, False, rect_angle=angle), WH, norm, "pose132+obj11")
             assert _vis_slots(f, "yellow_box")[2] == 0.0
 
 
@@ -193,3 +193,13 @@ class TestCaseFrame:
     def test_it_needs_the_normaliser(self):
         with pytest.raises(ValueError, match="rack"):
             self._frame(None, _make_pose(90.0).reshape(-1))
+
+    def test_a_window_without_the_case_shows_no_step(self):
+        """Footage without the payload: the classifier knows only the eight steps and would name one of them."""
+        pose, red = _make_pose(90.0).reshape(-1), {"red_box": self.BOXES["red_box"]}
+        norm = RackFrameNormalizer()
+        shown, hidden = self._frame(norm, pose), self._frame(norm, pose, red)
+        assert not case_in(np.stack([hidden] * 30), "case132+obj11")               # its place is remembered, but old
+        assert not case_in(np.stack([shown] * 2 + [hidden] * 28), "case132+obj11")  # something mistaken for it
+        assert case_in(np.stack([shown] * 5 + [hidden] * 25), "case132+obj11")     # hidden behind an arm for a while
+        assert case_in(np.zeros((30, SKELETON_FEATURES)), "pose132")               # no boxes in this input to ask for

@@ -13,6 +13,10 @@ Investigation of the discrepancy in `docs/AGENT_HANDOFF.md` §8, 21 December 202
 Everything below is measured on **synthetic Blender renders**. Nothing here
 estimates accuracy on a real camera or a real crew member.
 
+> Both models and the feature layout were replaced on 23 December 2026
+> ([bas-perception.md](bas-perception.md), "Naming the step"). "Shipped" below means the
+> models of 30 September.
+
 ## Finding
 
 The shipped activity model and the cached BAS windows are from two different

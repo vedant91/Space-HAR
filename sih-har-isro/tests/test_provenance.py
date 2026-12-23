@@ -112,7 +112,7 @@ def test_archived_blender_core_cache_is_not_paired_with_the_shipped_checkpoint(r
         pytest.skip("models/lstm_blender_core.pt is a Git LFS pointer")
     ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
     meta = json.loads((repo_root / "dataset" / folder / "metadata.json").read_text("utf-8"))
-    with pytest.raises(ValueError, match="unrecorded"):
+    with pytest.raises(ValueError, match="feature_layout: 'pose132\\+obj11' != 'case132\\+obj11'"):
         require_same_contract(folder, meta, ckpt_path.name, ckpt)
 
 
@@ -318,7 +318,7 @@ def test_build_train_score_chain_carries_the_manifest(make_take, tmp_path, monke
     root, out = tmp_path / "ds", tmp_path / "seq"
     for index, (tag, step) in enumerate((("a", 1), ("b", 2), ("held", 1))):
         make_take(root, index=index, tag=tag, n_frames=130, sequence=(step,))
-    bs.build(str(root), str(out), holdout_tags=["held"], exclude_tags=[])
+    bs.build(str(root), str(out), holdout_tags=["held"], exclude_tags=[], rack_normalize=True)
 
     meta = json.loads((out / "metadata.json").read_text("utf-8"))
     manifest = meta["provenance"]

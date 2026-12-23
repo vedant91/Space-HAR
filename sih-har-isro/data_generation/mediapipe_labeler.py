@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from pipeline.rack_frame import RackFrameNormalizer  # noqa: E402
 from pipeline.hsv_detector import HSVBoxDetector  # noqa: E402
 from pipeline.features import LAYOUT_DIMS, build_frame_features, stack_windows  # noqa: E402
-from config.experiment_config import FEATURE_LAYOUT, SAMPLE_EVERY  # noqa: E402
+from config.experiment_config import FEATURE_LAYOUT, RACK_FRAME_NORMALIZE, SAMPLE_EVERY  # noqa: E402
 
 # Pose goes through pipeline/pose_backend.py, not `mp.solutions` directly:
 # that API was removed in MediaPipe 1.0 and this module would not import at
@@ -132,7 +132,7 @@ def process_frames_folder(folder: str, step_label: int, pose,
 
 
 def run_labeling(input_path: str, output_dir: str, step_label_map: dict,
-                 rack_normalize: bool = False):
+                 rack_normalize: bool = RACK_FRAME_NORMALIZE):
     """
     Main labeling loop.
     
@@ -268,7 +268,6 @@ if __name__ == "__main__":
                         help="Input directory (contains step_XX sub-folders)")
     parser.add_argument("--output", default="dataset/skeleton_sequences",
                         help="Output directory for .npy sequence files")
-    from config.experiment_config import RACK_FRAME_NORMALIZE
     parser.add_argument("--rack-normalize", dest="rack_normalize",
                         action="store_true",
                         help="Re-express pose in the payload-rack frame "

@@ -109,6 +109,7 @@ def activity(poses, dets, wh, labels, fps, model=MODEL) -> dict:
     feats = take_features(poses, dets, wh, bool(contract["rack_normalized"]), contract["feature_layout"])
     stamps = np.arange(len(feats)) / fps
     scored = [(runner.predict(x)[0], y) for x, y in windows(feats, labels, stride=1, sample_every=contract["sample_every"], timestamps=stamps)]
+    runner.reader.reset()
     machine, begun, false = ExperimentStateMachine(), set(), []
     machine.on_step_completed = lambda rec: false.append(rec.step_id not in begun)
     live = windows(feats, None, stride=1, purity=0.0, sample_every=contract["sample_every"], timestamps=stamps)

@@ -48,7 +48,7 @@ from config.experiment_config import (
     LSTM_PATH, LSTM_ONNX_PATH, MODEL_FEATURE_DIM,
 )
 from config.project import Project, load_project
-from pipeline.features import LAYOUT_DIMS, contract_of  # noqa: E402
+from pipeline.features import ABSENT, CASE_LAYOUT, LAYOUT_DIMS, contract_of  # noqa: E402
 from pipeline.provenance import require_matching_tensors, sha256_file  # noqa: E402
 
 # The deployed model input: pose + object channels (config.MODEL_FEATURE_DIM,
@@ -153,12 +153,53 @@ class HARLSTMClassifier(nn.Module):
 # Training
 # ═══════════════════════════════════════════════════════════════
 
+# MediaPipe joint -> the same joint of the other body half
+SWAP_SIDES = [0, 4, 5, 6, 1, 2, 3, 8, 7, 10, 9] + [j for left in range(11, 33, 2) for j in (left + 1, left)]
+
+
+def other_views(x: torch.Tensor) -> torch.Tensor:
+    """Windows (B, T, 143) of CASE_LAYOUT; half of them come back as another camera
+    would have seen the same act: turned, mirrored, stretched, nearer or farther, a
+    little off, and with a box out of sight for up to two seconds. The takes show few
+    viewpoints and a camera on the station may have any."""
+    n, t, _ = x.shape
+    dev = x.device
+
+    def around(spread):
+        return spread * (torch.rand(n, device=dev) - 0.5)
+    pose, pts = x[..., :132].reshape(n, t, 33, 4).clone(), x[..., 132:141].reshape(n, t, 3, 3)
+    body = (pose[..., 3] > 0).any(-1)
+    mirror = torch.rand(n, device=dev) < 0.5
+    pose = torch.where(mirror[:, None, None, None], pose[:, :, SWAP_SIDES], pose)
+    turn, sx, sy = around(2.4), torch.where(mirror, -1.0, 1.0) * (1 + around(0.3)), 1 + around(0.3)
+    view = torch.exp(around(0.5))[:, None, None] * torch.stack([
+        torch.stack([torch.cos(turn) * sx, -torch.sin(turn) * sy], -1),
+        torch.stack([torch.sin(turn) * sx, torch.cos(turn) * sy], -1)], 1)
+    shift = 0.15 * torch.randn(n, 1, 1, 2, device=dev)
+
+    def seen(xy):
+        return torch.einsum("bij,btkj->btki", view, xy) + shift + 0.02 * torch.randn_like(xy)
+    pose[..., :2] = seen(pose[..., :2])
+    pose = pose * body[..., None, None]
+    start = torch.randint(0, t, (n, 1, 3), device=dev)
+    length = torch.randint(0, 20, (n, 1, 3), device=dev) * (torch.rand(n, 1, 3, device=dev) < 0.3)
+    k = torch.arange(t, device=dev)[None, :, None]
+    shown = (pts[..., 2] > 0) & ~((k >= start) & (k < start + length))
+    xy = torch.where(shown[..., None], seen(pts[..., :2]), ABSENT)
+    reach = (pose[:, :, [15, 16], None, :2] - xy[:, :, None]).norm(dim=-1)
+    reach = reach.masked_fill(~shown[:, :, None], torch.inf).min(-1).values
+    reach = torch.where(body[..., None] & reach.isfinite(), reach, ABSENT)
+    new = torch.cat([pose.flatten(2), torch.cat([xy, shown[..., None].float()], -1).flatten(2), reach], -1)
+    return torch.where((torch.rand(n, device=dev) < 0.5)[:, None, None], new, x)
+
+
 def train_model(data_dir: str = "dataset/skeleton_sequences",
                 output_path: str = None,
                 epochs: int = None,
                 hidden_size: int = None,
                 dropout: float = None,
-                seed: int = 7, project: Project | None = None):
+                seed: int = 7, project: Project | None = None,
+                val_takes: tuple[int, ...] = ()):
     if project and project.library:
         raise ValueError("Library projects use existing weights. Save a custom training project first.")
     if output_path is None:
@@ -236,12 +277,20 @@ def train_model(data_dir: str = "dataset/skeleton_sequences",
 
     groups_path = Path(data_dir) / "groups.npy"
     if groups_path.exists():
-        from sklearn.model_selection import GroupShuffleSplit
         groups = np.load(str(groups_path))
-        gss = GroupShuffleSplit(n_splits=1, train_size=TRAIN_VAL_SPLIT, random_state=seed)
-        train_idx, val_idx = next(gss.split(X, y, groups=groups))
+        if val_takes:
+            if missing := set(val_takes) - set(groups.tolist()):
+                raise ValueError(f"No windows of take {sorted(missing)} to validate on")
+            held = np.isin(groups, val_takes)
+            train_idx, val_idx = np.flatnonzero(~held), np.flatnonzero(held)
+        else:
+            from sklearn.model_selection import GroupShuffleSplit
+            gss = GroupShuffleSplit(n_splits=1, train_size=TRAIN_VAL_SPLIT, random_state=seed)
+            train_idx, val_idx = next(gss.split(X, y, groups=groups))
         logger.info("Group-aware split: %d source trials -> %d train / %d val windows",
                    len(np.unique(groups)), len(train_idx), len(val_idx))
+    elif val_takes:
+        raise ValueError(f"{data_dir} has no groups.npy to pick the validation takes from")
     else:
         logger.warning("groups.npy not found in %s — falling back to a window-level split "
                        "(not leakage-safe). Regenerate with the current synthetic_pose.py.",
@@ -260,7 +309,8 @@ def train_model(data_dir: str = "dataset/skeleton_sequences",
     logger.info("Train: %d | Val: %d | Classes: %d", train_size, val_size, num_classes)
 
     # ── Model ─────────────────────────────────────────────────
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    device = torch.device("cuda" if torch.cuda.is_available() else
+                          "mps" if torch.backends.mps.is_available() else "cpu")
     logger.info("Training on: %s", device)
 
     model = HARLSTMClassifier(
@@ -270,6 +320,11 @@ def train_model(data_dir: str = "dataset/skeleton_sequences",
         num_classes=num_classes,
         dropout=dropout,
     ).to(device)
+    steps = {int(i): int(label) for i, label in dataset.idx_to_label.items()}
+    payload_steps = (contract["feature_layout"] == CASE_LAYOUT and dataset_project_id is None
+                     and set(steps.values()) == set(range(1, 9)))
+    if payload_steps:
+        read_arms_and_boxes_only(model)
 
     optimizer = torch.optim.Adam(model.parameters(), lr=LSTM_LEARNING_RATE, weight_decay=1e-4)
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, patience=5, factor=0.5)
@@ -289,6 +344,8 @@ def train_model(data_dir: str = "dataset/skeleton_sequences",
         for X_batch, y_batch in train_loader:
             X_batch, y_batch = X_batch.to(device), y_batch.to(device)
             optimizer.zero_grad()
+            if payload_steps:
+                X_batch, y_batch = exchange_colours(other_views(X_batch), y_batch, steps)
             logits = model(X_batch)
             loss = criterion(logits, y_batch)
             loss.backward()
@@ -355,6 +412,32 @@ def train_model(data_dir: str = "dataset/skeleton_sequences",
     _export_lstm_onnx(output_path)
 
     return best_val_acc
+
+
+def exchange_colours(x: torch.Tensor, y: torch.Tensor, steps: dict) -> tuple[torch.Tensor, torch.Tensor]:
+    """In half of the windows red is yellow and yellow is red, and steps 3 to 5 are 6 to 8.
+    In the takes red always comes first, so "both boxes in sight" or "red is back" gave
+    the step away; now only the box that is handled does. `steps`: class index -> step."""
+    index = {s: i for i, s in steps.items()}
+    other = torch.tensor([index[{3: 6, 4: 7, 5: 8, 6: 3, 7: 4, 8: 5}.get(steps[i], steps[i])] for i in range(len(steps))],
+                         device=y.device)
+    swap = torch.rand(len(x), device=x.device) < 0.5
+    red, yellow = x[..., 132:135], x[..., 135:138]
+    swapped = torch.cat([x[..., :132], yellow, red, x[..., 138:]], -1)
+    return torch.where(swap[:, None, None], swapped, x), torch.where(swap, other[y], y)
+
+
+def read_arms_and_boxes_only(model: HARLSTMClassifier) -> None:
+    """Shoulders, elbows and wrists (x, y, visibility) and the boxes; the network learned
+    the few rendered bodies by heart from the rest. The other inputs get weight zero and
+    keep it, so the checkpoint is served like any other."""
+    use = torch.zeros(model.feature_dim, device=model.lstm.weight_ih_l0.device)
+    use[132:] = 1.0
+    use[[4 * joint + k for joint in range(11, 17) for k in (0, 1, 3)]] = 1.0
+    for weight in (model.lstm.weight_ih_l0, model.lstm.weight_ih_l0_reverse):
+        with torch.no_grad():
+            weight.mul_(use)
+        weight.register_hook(lambda grad: grad * use)
 
 
 def _export_lstm_onnx(model_pt_path: str, onnx_path: str = None):
@@ -429,9 +512,12 @@ if __name__ == "__main__":
     parser.add_argument("--project", type=Path, help="Project JSON with class IDs and checkpoint destination")
     parser.add_argument("--data", default="dataset/skeleton_sequences", help="Labelled sequence directory")
     parser.add_argument("--epochs", type=int)
+    parser.add_argument("--out", help="Where the checkpoint goes. Default: over the live model")
+    parser.add_argument("--val-takes", default="", help="Comma-separated take numbers to validate on, instead of a random fifth")
     args = parser.parse_args()
     try:
         project = load_project(args.project) if args.project else None
-        train_model(data_dir=args.data, epochs=args.epochs, project=project)
+        train_model(data_dir=args.data, output_path=args.out, epochs=args.epochs, project=project,
+                    val_takes=tuple(int(t) for t in args.val_takes.split(",") if t))
     except (ValueError, FileNotFoundError) as exc:
         parser.error(str(exc))

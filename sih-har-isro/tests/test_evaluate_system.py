@@ -55,7 +55,7 @@ def test_a_wrong_order_take_counts_every_step_confirmed_before_it_began(monkeypa
     labels = np.repeat([1, 2, 6, 3], 10)
 
     class Machine:
-        def feed_prediction(self, step, confidence):
+        def feed_prediction(self, step, confidence, entropy):
             if step:
                 self.on_step_completed(D(step_id=step))
 
@@ -63,7 +63,8 @@ def test_a_wrong_order_take_counts_every_step_confirmed_before_it_began(monkeypa
             return {"experiment_complete": True}
     said = iter([1, 0, 0, 3])
     monkeypatch.setattr(evaluate_real, "LSTMRunner", lambda path: D(
-        contract={"rack_normalized": True, "feature_layout": "x", "sample_every": 3}, predict=lambda x: (next(said), 1.0)))
+        contract={"rack_normalized": True, "feature_layout": "x", "sample_every": 3},
+        reader=D(reset=lambda: None), predict=lambda x: (next(said), 1.0, 0.0)))
     monkeypatch.setattr(build_sequences, "take_features", lambda poses, *a: poses)
     monkeypatch.setattr(pipeline.features, "windows", lambda f, y, **k: [] if y is not None else [(np.zeros(27), None)] * 4)   # ends on frames 26-29
     monkeypatch.setattr(pipeline.state_machine, "ExperimentStateMachine", Machine)
