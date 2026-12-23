@@ -420,14 +420,17 @@ class Camera3D:
 
     def __init__(self, w: int, h: int, yaw_deg: float = -32.0, pitch_deg: float = 14.0,
                  dist: float = 3.6, height_m: float = 2.3):
-        self.w, self.h, self.dist = w, h, dist
+        self.w, self.h, self.dist, self.near = w, h, dist, dist
+        self.aim(yaw_deg, pitch_deg)
+        self.f = 0.86 * h * dist / height_m
+        self.center = np.zeros(3)
+        self._init = False
+
+    def aim(self, yaw_deg: float, pitch_deg: float = 14.0) -> None:
         y, p = math.radians(yaw_deg), math.radians(pitch_deg)
         ry = np.array([[math.cos(y), 0, math.sin(y)], [0, 1, 0], [-math.sin(y), 0, math.cos(y)]])
         rx = np.array([[1, 0, 0], [0, math.cos(p), -math.sin(p)], [0, math.sin(p), math.cos(p)]])
         self.R = rx @ ry
-        self.f = 0.86 * h * dist / height_m
-        self.center = np.zeros(3)
-        self._init = False
 
     def frame(self, pts: np.ndarray, fill: float = 0.78) -> None:
         """Ease look-at point and zoom so body + boxes fill the view: the
@@ -435,7 +438,9 @@ class Camera3D:
         lo, hi = pts.min(axis=0), pts.max(axis=0)
         target = 0.5 * (lo + hi)
         radius = max(0.5 * float(np.linalg.norm(hi - lo)), 0.5)
-        f_target = fill * 0.5 * min(self.w, self.h) * (self.dist - radius) / radius
+        dist = max(self.near, 2.5 * radius)                    # step back from a scene with people far apart
+        self.f, self.dist = self.f * dist / self.dist, dist    # ... without a jump in size
+        f_target = fill * 0.5 * min(self.w, self.h) * (dist - radius) / radius
         if not self._init:
             self.center, self.f, self._init = target.copy(), f_target, True
         else:
@@ -487,6 +492,7 @@ def place_objects(skel2d: Optional[np.ndarray], world_yup: np.ndarray, boxes: Li
         sx, sy = (x2 - x1) * scale, (y2 - y1) * scale
         sz = 0.8 * min(sx, sy)
         dist = np.linalg.norm(wr_px - [cu, cv_], axis=1)
+        dist[p2[[L_WR, R_WR], 3] < 0.05] = np.inf              # a wrist nobody saw holds nothing
         near = int(np.argmin(dist))
         held = bool(dist[near] < 0.6 * max(torso_px, 1.0) and bx["label"] != "main_box")
         Z = world_yup[[L_WR, R_WR][near], 2] if held else 0.0
@@ -502,9 +508,40 @@ def _cube(center, size):
     return corners, faces
 
 
+def _render_solid(canvas, body, objects, cam, task_labels) -> None:
+    """Body mesh and solid boxes through one depth buffer, blended onto `canvas`."""
+    from pipeline.body3d import render_mesh
+    v, n, colour, faces = body
+    V, N, C, F, base = [v], [n], [colour], [faces], len(v)
+    for obj in objects:
+        if obj["label"] == "main_box":                      # stays see-through: its contents matter
+            continue
+        corners, sides = _cube(obj["center"], obj["size"])
+        for side in sides:
+            quad = corners[list(side)]
+            normal = np.cross(quad[1] - quad[0], quad[2] - quad[0])
+            if normal @ (quad.mean(0) - obj["center"]) > 0:       # clockwise from outside, like the mesh
+                quad = quad[::-1]
+            else:
+                normal = -normal
+            V.append(quad); N.append(np.tile(normal / max(np.linalg.norm(normal), 1e-9), (4, 1)))
+            C.append(np.tile(C_BOX.get(obj["label"], (220, 220, 220)), (4, 1)) * (1.0 if obj["label"] in task_labels else 0.75))
+            F.append(np.array([[0, 1, 2], [0, 2, 3]]) + base)
+            base += 4
+    uv, depth = cam.project(np.concatenate(V))
+    # camera frame is y-up, z toward the viewer; the renderer wants y-down, z away
+    normals = np.concatenate(N) @ cam.R.T * (1, -1, -1)
+    faces = np.concatenate(F)
+    image, alpha = render_mesh(uv, depth, normals, np.concatenate(C), faces, (canvas.shape[1], canvas.shape[0]))
+    canvas[:] = cv2.blendLinear(canvas, cv2.convertScaleAbs(image), 1 - alpha, alpha)
+
+
 def render_scene_3d(canvas: np.ndarray, joints_yup: Optional[np.ndarray], objects: List[dict],
-                    cam: Camera3D, task_labels: Sequence[str] = (), caption: str = "") -> None:
-    """Deck grid, shadow, depth-sorted body and boxes, in place on `canvas`."""
+                    cam: Camera3D, task_labels: Sequence[str] = (), caption: str = "", body=None) -> None:
+    """Deck grid, shadow, depth-sorted body and boxes, in place on `canvas`.
+
+    body: (vertices, normals, colours, faces) in the joints' y-up metres; drawn
+    instead of the stick figure, sharing one depth buffer with the solid boxes."""
     h, w = canvas.shape[:2]
     canvas[:] = (PANEL[0] - 8, PANEL[1] - 6, PANEL[2] - 4)
     if joints_yup is None:
@@ -515,12 +552,16 @@ def render_scene_3d(canvas: np.ndarray, joints_yup: Optional[np.ndarray], object
     J = np.asarray(joints_yup)
     vis = J[:, 3] if J.shape[1] > 3 else np.ones(len(J))
     P = _with_virtual(J)
-    feet_y = float(np.min(P[[L_AN, R_AN, L_FT, R_FT], 1]))
+    fill = 0.78
+    feet_y = float(np.min(P[[L_AN, R_AN, L_FT, R_FT], 1])) if body is None else float(body[0][:, 1].min())
     floor = feet_y - 0.03
     frame_pts = [P, np.array([[P[HIP_MID, 0], floor, P[HIP_MID, 2]], P[NOSE] + [0, 0.15, 0]])]
+    if body is not None:
+        frame_pts = [body[0]]
+        fill = 1.15                                          # a mesh fills its bounding box far less than a stick figure
     for obj in objects:
         frame_pts.append(_cube(obj["center"], obj["size"])[0])
-    cam.frame(np.vstack(frame_pts))
+    cam.frame(np.vstack(frame_pts), fill)
 
     # deck grid around the body
     g = np.linspace(-1.2, 1.2, 9)
@@ -538,8 +579,10 @@ def render_scene_3d(canvas: np.ndarray, joints_yup: Optional[np.ndarray], object
     cv2.addWeighted(over, 0.55, canvas, 0.45, 0, canvas)
 
     uv, depth = cam.project(P)
+    if body is not None:
+        _render_solid(canvas, body, objects, cam, task_labels)
     items = []
-    for p_, c_ in TREE:
+    for p_, c_ in TREE if body is None else ():
         if c_ in (L_EAR, R_EAR):
             continue
         items.append((0.5 * (depth[p_] + depth[c_]), "bone", (p_, c_)))
@@ -549,10 +592,11 @@ def render_scene_3d(canvas: np.ndarray, joints_yup: Optional[np.ndarray], object
         items.append((float(cd.mean()), "cube", (obj, cuv, cd, faces)))
     items.sort(key=lambda it: -it[0])
 
-    quad = uv[[L_SH, R_SH, R_HIP, L_HIP]].astype(np.int32)
-    over = canvas.copy()
-    cv2.fillPoly(over, [quad], (150, 140, 130), cv2.LINE_AA)
-    cv2.addWeighted(over, 0.8, canvas, 0.2, 0, canvas)
+    if body is None:
+        quad = uv[[L_SH, R_SH, R_HIP, L_HIP]].astype(np.int32)
+        over = canvas.copy()
+        cv2.fillPoly(over, [quad], (150, 140, 130), cv2.LINE_AA)
+        cv2.addWeighted(over, 0.8, canvas, 0.2, 0, canvas)
 
     d_min, d_max = float(depth.min()), float(depth.max()) + 1e-6
     for d, kind, pay in items:
@@ -577,25 +621,27 @@ def render_scene_3d(canvas: np.ndarray, joints_yup: Optional[np.ndarray], object
             col = C_BOX.get(obj["label"], (220, 220, 220))
             task = obj["label"] in task_labels
             solid = obj["label"] != "main_box"
-            over = canvas.copy()
-            for f in sorted(faces, key=lambda f: -cd[list(f)].mean()):
-                cv2.fillPoly(over, [cuv[list(f)].astype(np.int32)], tuple(int(c * 0.55) for c in col), cv2.LINE_AA)
-            cv2.addWeighted(over, 0.6 if solid else 0.3, canvas, 0.4 if solid else 0.7, 0, canvas)
-            for f in faces:
-                cv2.polylines(canvas, [cuv[list(f)].astype(np.int32)], True, col, 2 if task else 1, cv2.LINE_AA)
+            if body is None or not solid:
+                over = canvas.copy()
+                for f in sorted(faces, key=lambda f: -cd[list(f)].mean()):
+                    cv2.fillPoly(over, [cuv[list(f)].astype(np.int32)], tuple(int(c * 0.55) for c in col), cv2.LINE_AA)
+                cv2.addWeighted(over, 0.6 if solid else 0.3, canvas, 0.4 if solid else 0.7, 0, canvas)
+                for f in faces:
+                    cv2.polylines(canvas, [cuv[list(f)].astype(np.int32)], True, col, 2 if task else 1, cv2.LINE_AA)
             if obj.get("hand") is not None:
                 hp = tuple(uv[obj["hand"]].astype(int))
                 cp = tuple(cuv.mean(axis=0).astype(int))
                 cv2.line(canvas, hp, cp, col, 2 if task else 1, cv2.LINE_AA)
-    # head: helmet sphere with a visor, drawn last (always nearest-ish)
-    head_c = 0.5 * (P[L_EAR] + P[R_EAR]) if min(vis[L_EAR], vis[R_EAR]) > 0.2 else P[NOSE]
-    (hc,), (hd,) = cam.project(head_c[None])
-    r = int(np.clip(cam.f * 0.13 / hd, 6, 34))
-    cv2.circle(canvas, tuple(hc.astype(int)), r, (215, 215, 215), -1, cv2.LINE_AA)
-    cv2.circle(canvas, tuple(hc.astype(int)), r, (120, 120, 120), 1, cv2.LINE_AA)
-    (vc,), _ = cam.project((0.35 * P[NOSE] + 0.65 * head_c)[None])
-    cv2.ellipse(canvas, tuple(vc.astype(int)), (max(r // 2, 3), max(r // 3, 2)), 0, 0, 360,
-                (90, 70, 40), -1, cv2.LINE_AA)
+    if body is None:
+        # head: helmet sphere with a visor, drawn last (always nearest-ish)
+        head_c = 0.5 * (P[L_EAR] + P[R_EAR]) if min(vis[L_EAR], vis[R_EAR]) > 0.2 else P[NOSE]
+        (hc,), (hd,) = cam.project(head_c[None])
+        r = int(np.clip(cam.f * 0.13 / hd, 6, 34))
+        cv2.circle(canvas, tuple(hc.astype(int)), r, (215, 215, 215), -1, cv2.LINE_AA)
+        cv2.circle(canvas, tuple(hc.astype(int)), r, (120, 120, 120), 1, cv2.LINE_AA)
+        (vc,), _ = cam.project((0.35 * P[NOSE] + 0.65 * head_c)[None])
+        cv2.ellipse(canvas, tuple(vc.astype(int)), (max(r // 2, 3), max(r // 3, 2)), 0, 0, 360,
+                    (90, 70, 40), -1, cv2.LINE_AA)
     if caption:
         cv2.putText(canvas, caption, (10, h - 10), FONT, 0.4, MUTED, 1, cv2.LINE_AA)
 

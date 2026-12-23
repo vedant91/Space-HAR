@@ -58,6 +58,7 @@ from pipeline.state_machine import ExperimentStateMachine, StepRecord
 from pipeline.step_reader import StepReader
 from pipeline.voice_alert import VoiceAlertSystem
 from pipeline.logger import ExperimentLogger
+from pipeline.playback import Playback
 from pipeline.hsv_detector import HSVBoxDetector, Detection
 
 
@@ -345,20 +346,27 @@ class HARPipeline:
                  lstm_path: Optional[str] = None,
                  show_3d_panel: bool = False,
                  viz_3d: str = "blazepose", detector_weights: Optional[str] = None,
-                 project: Project | None = None, start_step: int | None = None, pose_track=None):
+                 project: Project | None = None, start_step: int | None = None, pose_track=None,
+                 monitor=None, every_frame: bool = False):
         """`lstm_path`: serve this .pt checkpoint (PyTorch) instead of the
         promoted models/lstm_classifier.{onnx,pt}. Either way the pipeline
         builds exactly the inputs the loaded model records it was trained on
         (layout, sample rate, rack normalisation), names it on the HUD banner
         and in a WARNING, and refuses to start only when a model's input dim
-        contradicts its own recorded layout."""
+        contradicts its own recorded layout.
+
+        `monitor`: the web page to show the run on (gui/monitor.py), instead of a gui_queue. The video then plays at its
+        own speed and the analysis takes the newest frame, as with a camera; `every_frame` makes a video file wait."""
 
         self.multiview = None
         if pose_track is not None:
             from pipeline.multiview_pose import ReconstructedTrack
             self.multiview = ReconstructedTrack(pose_track, source)
         self.source         = source
-        self.gui_queue      = gui_queue
+        self.monitor        = monitor
+        self.gui_queue      = gui_queue if monitor is None else monitor      # both take the step events
+        self.every_frame    = every_frame
+        self._playback      = None
         self.headless       = headless
         self.enable_recording = enable_recording and not headless
         self.enable_streaming = ENABLE_STREAMING if enable_streaming is None else enable_streaming
@@ -444,10 +452,20 @@ class HARPipeline:
 
         # The panel can use BlazePose world landmarks or a BAS pose estimate.
         # Its smoothing state is separate from the step classifier.
-        if viz_3d not in ("blazepose", "hmr", "lift", "refined"):
+        if viz_3d not in ("body", "blazepose", "hmr", "lift", "refined"):
             raise ValueError(f"Unsupported 3D display mode {viz_3d!r}")
+        self.body_view, self._live = None, False   # _live: frames come from a camera and wait for nobody
+        if viz_3d == "body" and self.multiview is not None:
+            viz_3d = "blazepose"                   # a measured pose track is shown as it is
+        elif viz_3d == "body":
+            try:
+                from pipeline.body_view import BodyView
+                self.body_view = BodyView()
+            except Exception as exc:               # no detector here, missing or unreadable weights
+                logger.error("No 3D body (%s: %s). The monitor shows the MediaPipe skeleton instead.", type(exc).__name__, exc)
+                viz_3d = "blazepose"
         self.viz_3d = viz_3d
-        show_3d_panel = show_3d_panel or viz_3d != "blazepose"
+        show_3d_panel = viz_3d != "body" and (show_3d_panel or viz_3d != "blazepose")
         self.show_3d_panel = show_3d_panel
         self._viz_hmr = None
         self._viz_t = 0.0
@@ -463,7 +481,7 @@ class HARPipeline:
         self._depth_lifter = None
         self._depth_source = "RGB HMR"
         self._pose_refiner = None
-        if viz_3d != "blazepose":
+        if viz_3d not in ("body", "blazepose"):
             from pipeline.depth_lifter import DepthLifter
             self._depth_lifter = DepthLifter.load()
         if viz_3d == "refined":
@@ -1108,6 +1126,23 @@ class HARPipeline:
         self._depth_filter.reset()
         return rgb_pose
 
+    def _feed_body(self, frame, t):
+        """Start on this frame's 3D bodies beside the rest. While a live camera's last search still runs, the
+        frame is left out instead: waiting would stretch the time between the frames the evidence is made of."""
+        if self.body_view is None:
+            return
+        self.body_view.now = t
+        if not (self._live and self.body_view.busy()):
+            self._body_try(self.body_view.feed, frame, t)
+
+    def _body_try(self, work, *args):
+        """One step of the 3D body. A failure turns it off for good: a drawing aid must not stop the monitor."""
+        try:
+            return work(*args)
+        except Exception:
+            logger.exception("The 3D body failed. The monitor goes on with the MediaPipe skeleton.")
+            self.body_view, self.viz_3d = None, "blazepose"
+
     def _frame_features(self, skel: np.ndarray, detections: list) -> np.ndarray:
         return build_frame_features(skel, detections, (FRAME_WIDTH, FRAME_HEIGHT),
                                     self.rack_normalizer, self.feature_layout)
@@ -1144,18 +1179,16 @@ class HARPipeline:
         overlay = skel_s
         if self.multiview is not None:
             overlay, measured = self.multiview.frame(self.frame_idx - 1)
-
-        pv.draw_body_overlay(view, overlay, mask)
         boxes = self._box_track(detections)
-        pv.draw_boxes(view, boxes, task)
-        if getattr(self, "transfer", None) and current:
-            color = current["action"].split("_")[1]
-            tracks = self.transfer.tags.tracks
-            missing = [name for name in (color, "glove") if name not in tracks]
-            message = "Show marker: " + ", ".join(missing) if missing else "Tracking " + color + " box and glove"
-            cv2.rectangle(view, (12, 12), (408, 52), (24, 30, 34), -1)
-            cv2.putText(view, message, (22, 39), cv2.FONT_HERSHEY_SIMPLEX, .72,
-                        (65, 180, 255) if missing else (140, 240, 180), 2, cv2.LINE_AA)
+
+        if self.body_view is not None and not (self._live and self.body_view.busy()):
+            self._body_try(self.body_view.finish)  # started when this frame came in
+        bodies = self.body_view
+        if bodies is not None:
+            skel_s, solid = bodies.landmarks((fw, fh))
+            painting = bodies.paint(view, [b["box"] for b in boxes if b["label"] != "main_box"])   # beside the side panel
+        else:
+            pv.draw_body_overlay(view, overlay, mask)
 
         # 3D body: BlazePose's metric world skeleton from the same inference
         # when the body is well seen (rigid bones, smoothed); HMR3DNet only as
@@ -1164,6 +1197,8 @@ class HARPipeline:
         world = self.mp_wrapper.last_world if self.mp_wrapper is not None else None
         if self.multiview is not None:
             joints = measured
+        elif bodies is not None:
+            joints, caption = solid, "3D body from the skeleton. Depth is estimated."
         elif self._stab2d.rejected and self._last_joints3d is not None:
             joints, caption = self._last_joints3d, "3D: holding last good pose (glitched frame rejected)"
         elif self.viz_3d != "blazepose" and hmr_feats is not None and np.any(hmr_feats) and skel_s is not None:
@@ -1197,6 +1232,9 @@ class HARPipeline:
             if status["pose_views"] and joints is not None:
                 pv.render_pose_views(v, joints, measured=self.multiview is not None)
                 return
+            if bodies is not None:
+                self._body_try(bodies.scene, v, (fw, fh), objs, task, -32.0, caption)
+                return
             if self._cam3d is None or (self._cam3d.w, self._cam3d.h) != (v.shape[1], v.shape[0]):
                 self._cam3d = pv.Camera3D(v.shape[1], v.shape[0])
             pv.render_scene_3d(v, joints, objs, self._cam3d, task, caption)
@@ -1206,19 +1244,54 @@ class HARPipeline:
             ms = float(np.mean(list(self._times)) * 1000)
             fps = 1000.0 / max(ms, 0.1)
         rec = status.get("recovery") or {}
-        alert = ""
-        spoken = getattr(self.voice, "spoken", 0)
-        if spoken != self._voice_seen and getattr(self.voice, "history", None):
-            self._voice_seen, self._voice_line = spoken, (self.voice.history[-1], t)
-        if self._voice_line and t - self._voice_line[1] < 4.0:
-            alert = f"GUIDANCE: {self._voice_line[0]}"
+        alert, spoken = "", self._spoken_line(t)
+        if spoken:
+            alert = f"GUIDANCE: {spoken}"
         elif rec.get("active") and rec.get("expected_step_id"):
             step = status["current_step"]
             alert = f"Return to step {step.get('number', step['id'])} before continuing"
         panel = np.zeros((fh, SIDE_PANEL_W, 3), dtype=np.uint8)
         pv.render_side_panel(panel, status, pred_step, confidence, fps, ms, scene,
                              banner=self.model_banner or "", alert=alert)
+        if bodies is not None:
+            self._body_try(painting.result)
+        pv.draw_boxes(view, boxes, task)
+        if getattr(self, "transfer", None) and current:
+            color = current["action"].split("_")[1]
+            tracks = self.transfer.tags.tracks
+            missing = [name for name in (color, "glove") if name not in tracks]
+            message = "Show marker: " + ", ".join(missing) if missing else "Tracking " + color + " box and glove"
+            cv2.rectangle(view, (12, 12), (408, 52), (24, 30, 34), -1)
+            cv2.putText(view, message, (22, 39), cv2.FONT_HERSHEY_SIMPLEX, .72,
+                        (65, 180, 255) if missing else (140, 240, 180), 2, cv2.LINE_AA)
         return np.hstack([view, panel])
+
+    def _spoken_line(self, t: float) -> str:
+        """What the voice guidance said during the last four seconds."""
+        spoken = getattr(self.voice, "spoken", 0)
+        if spoken != self._voice_seen and getattr(self.voice, "history", None):
+            self._voice_seen, self._voice_line = spoken, (self.voice.history[-1], t)
+        return self._voice_line[0] if self._voice_line and t - self._voice_line[1] < 4.0 else ""
+
+    def _show(self, detections: list, pred_step: int, confidence: float) -> None:
+        """Send the web monitor what was found. The video itself reaches it through _store(), so nothing is drawn here."""
+        t, size = self._viz_t, (FRAME_WIDTH, FRAME_HEIGHT)
+        if self.body_view is not None and not (self._live and self.body_view.busy()):
+            self._body_try(self.body_view.finish)
+        boxes, people, held = self._box_track(detections), [], {}
+        if self.body_view is not None:
+            people = self._body_try(self.body_view.export, size) or []
+        if people:
+            flat, solid = self.body_view.landmarks(size)
+            held = {o["label"]: "left" if o["hand"] == pv.L_WR else "right" for o in pv.place_objects(flat, solid, boxes, size)
+                    if o["hand"] is not None}
+        seconds = float(np.mean(self._times)) if self._times else None
+        self.monitor.show(
+            phase="live", t=t, size=size, people=people, held=held, body=self.body_view is not None,
+            people_t=t if self.body_view is None or self.body_view.searched is None else self.body_view.searched,
+            boxes=[{"label": b["label"], "box": np.round(b["box"], 1).tolist(), "alpha": round(b["alpha"], 2)} for b in boxes],
+            reading={"step": int(pred_step), "sure": round(float(confidence), 3)}, spoken=self._spoken_line(t),
+            rate=round(1 / seconds, 1) if seconds else None, status=self._gui_status())
 
     # ── Headless / simulation API ─────────────────────────────────────────────
 
@@ -1253,6 +1326,9 @@ class HARPipeline:
         self.frame_idx += 1
         cv2.cvtColor(frame, cv2.COLOR_BGR2RGB, dst=self._frame_rgb_full)
 
+        t = timestamp if timestamp is not None else (self.frame_idx - 1) / float(FPS)
+        if annotate:
+            self._feed_body(frame, t)
         t_perc = time.perf_counter()
         timings = {}
         detections, skel_mp = self._perceive(frame, timings)
@@ -1266,7 +1342,6 @@ class HARPipeline:
             self._append_cnn_frame(self._frame_rgb_full)
 
         t_lstm = time.perf_counter()
-        t = timestamp if timestamp is not None else (self.frame_idx - 1) / float(FPS)
         n_samples = self._ingest(feats, t, label)
         pred_step, pred_conf = self._last_pred
         lstm_ms = (time.perf_counter() - t_lstm) * 1000.0
@@ -1313,6 +1388,8 @@ class HARPipeline:
             self.hmr.reset()              # drop the tracked body and the reused ROMP result
         if self._viz_hmr is not None:
             self._viz_hmr.reset()
+        if self.body_view is not None:
+            self._body_try(self.body_view.reset)
         self._stab2d.reset()              # display-only state, see _annotate_frame
         self._image_pose = None
         self._rig3d.reset()
@@ -1335,6 +1412,16 @@ class HARPipeline:
                 self.manual_requests.get_nowait()
         self._bind_callbacks()
 
+    def _gui_status(self) -> dict:
+        """The state machine's status with the health of recording and streaming."""
+        summary, streamer = self.state_machine.get_status_summary(), self.streamer        # _store() may drop it meanwhile
+        summary["recording_active"] = self.video_writer is not None
+        summary["streaming_active"] = streamer is not None and streamer.available
+        summary["stream_target"] = (f"{self.stream_host}:{self.stream_port}"
+                                    if self.enable_streaming else None)
+        summary["model_banner"] = self.model_banner
+        return summary
+
     def _push_gui_status(self):
         """Push a full state-machine status snapshot to the GUI, alongside the
         discrete step/alert events already pushed from the state-machine
@@ -1347,19 +1434,35 @@ class HARPipeline:
         """
         if not self.gui_queue:
             return
-        summary = self.state_machine.get_status_summary()
-        summary["recording_active"] = self.video_writer is not None
-        summary["streaming_active"] = self.streamer is not None and self.streamer.available
-        summary["stream_target"] = (f"{self.stream_host}:{self.stream_port}"
-                                    if self.enable_streaming else None)
-        summary["model_banner"] = self.model_banner
         try:
-            self.gui_queue.put_nowait(("status", summary))
+            self.gui_queue.put_nowait(("status", self._gui_status()))
         except queue.Full:
             pass
 
+    def _store(self, frame: np.ndarray, t: float) -> np.ndarray:
+        """Bring a frame to the size everything works with, then record it, stream it and show it.
+
+        A camera/video source isn't guaranteed to deliver exactly FRAME_WIDTH x FRAME_HEIGHT (cap.set() is a no-op
+        for file sources and not guaranteed for webcams), and the network stream is a fixed-size raw-video pipe
+        (stream_sender.py) that a mismatched frame desyncs. process_frame() does the same for its own frames."""
+        frame = to_frame_size(frame)
+        if self.video_writer:
+            self.video_writer.write(frame)
+        if self.streamer and not self.streamer.available:
+            # The sender died mid-run (e.g. ffmpeg exited) — drop the
+            # reference so the GUI status stops claiming it's active.
+            self.streamer = None
+        if self.streamer:
+            self.streamer.write(frame)
+        if self.monitor is not None:
+            self.monitor.frame(frame, t)
+        return frame
+
     def close(self):
         self._running = False
+        if self._playback is not None:             # it writes to what is closed below
+            self._playback.stop()
+            self._playback = None
         if self.video_writer is not None:
             self.video_writer.release()
             self.video_writer = None
@@ -1372,6 +1475,8 @@ class HARPipeline:
         if self.mp_wrapper is not None:
             self.mp_wrapper.close()
             self.mp_wrapper = None
+        if self.body_view is not None:
+            self.body_view.close()
         self.voice.close()
 
     # ── Main Loop ─────────────────────────────────────────────────────────────
@@ -1405,6 +1510,10 @@ class HARPipeline:
             # ("DroidCam is Busy") - each failure compounded the next one.
             # This is a fatal, unrecoverable startup condition; force the
             # whole process to exit rather than leave that zombie behind.
+            # The web monitor runs us in the main thread and can offer another source.
+            if self.monitor is not None:
+                raise RuntimeError(f"The video {Path(self.source).name} could not be opened." if isinstance(self.source, str) else
+                                   "The camera could not be opened. Is it plugged in, free, and allowed for this program?")
             logger.error("Cannot open video source: %s - exiting.", self.source)
             os._exit(1)
 
@@ -1423,6 +1532,8 @@ class HARPipeline:
                 logger.warning("Source %s reports fps=%s; assuming %d fps.",
                                self.source, self._file_fps, FPS)
                 self._file_fps = float(FPS)
+        self._live = self._file_fps is None or (self.monitor is not None and not self.every_frame)
+        watched = self.gui_queue is not None or not self.headless
 
         # Video writer (local storage)
         if self.enable_recording:
@@ -1442,40 +1553,31 @@ class HARPipeline:
 
         self._start_guidance()
         self._running = True
+        if self.monitor is not None:
+            self._playback = Playback(cap, self._file_fps, self._store, every=self.every_frame)
 
         while self._running:
-            ret, frame = cap.read()
-            t_capture = time.monotonic()
+            if self._playback is not None:
+                taken = self._playback.read()      # already stored; frames may have been left out
+                ret = taken is not None
+                if ret:
+                    self.frame_idx, t_capture, frame = taken
+            else:
+                ret, frame = cap.read()
+                t_capture = time.monotonic()
+                if ret:
+                    frame = self._store(frame, t_capture)
             if not ret:
                 logger.info("Video source exhausted.")
                 break
 
-            # A camera/video source isn't guaranteed to deliver exactly
-            # FRAME_WIDTH x FRAME_HEIGHT (cap.set() above is a no-op for file
-            # sources and not guaranteed for webcams). The network stream is a
-            # fixed-size raw-video pipe (stream_sender.py), so a mismatched
-            # frame desyncs it. Normalize once, here, before anything writes
-            # or converts the frame — process_frame() already does this;
-            # run() didn't.
-            frame = to_frame_size(frame)
-
             self.frame_idx += 1
             t_start = time.time()
-
-            # ── Always write raw frame (local) + push to network stream ──
-            if self.video_writer:
-                self.video_writer.write(frame)
-            if self.streamer and not self.streamer.available:
-                # The sender died mid-run (e.g. ffmpeg exited) — drop the
-                # reference so the GUI status stops claiming it's active.
-                self.streamer = None
-            if self.streamer:
-                self.streamer.write(frame)
 
             # ── Process every N frames for speed ────────────
             if self.frame_idx % PROCESS_EVERY_N_FRAMES != 0:
                 # Still show last frame for smooth display
-                if self.gui_queue:
+                if self.gui_queue and self.monitor is None:
                     try:
                         self.gui_queue.put_nowait(("frame", frame))
                     except queue.Full:
@@ -1490,6 +1592,10 @@ class HARPipeline:
             # ── Convert to RGB (shared buffer) ──────────────
             cv2.cvtColor(frame, cv2.COLOR_BGR2RGB, dst=self._frame_rgb_full)
 
+            t = ((self.frame_idx - 1) / self._file_fps) if self._file_fps else t_capture
+            if watched:
+                self._feed_body(frame, t)
+
             # ── Parallel or sequential inference (same result either way) ──
             detections, skel = self._perceive(frame)
 
@@ -1498,15 +1604,17 @@ class HARPipeline:
                 self._append_cnn_frame(self._frame_rgb_full)
 
             # ── LSTM (+ optional CNN ensemble) inference ─────
-            t = ((self.frame_idx - 1) / self._file_fps) if self._file_fps else t_capture
             self._ingest(feats, t)
             pred_step, pred_conf = self._last_pred
 
             # ── Build annotated frame & push to GUI ──────────
-            hmr_feats = self._display_depth(skel) if self.show_3d_panel else None
-            vis = self._annotate_frame(frame, detections, pred_step, pred_conf, skel, hmr_feats)
+            if self.monitor is not None:
+                self._show(detections, pred_step, pred_conf)
+            elif watched:
+                hmr_feats = self._display_depth(skel) if self.show_3d_panel else None
+                vis = self._annotate_frame(frame, detections, pred_step, pred_conf, skel, hmr_feats)
 
-            if self.gui_queue:
+            if self.gui_queue and self.monitor is None:
                 try:
                     self.gui_queue.put_nowait(("frame", vis))
                 except queue.Full:
@@ -1523,9 +1631,8 @@ class HARPipeline:
                     break
 
         # Cleanup
-        self._running = False
-        cap.release()
         self.close()
+        cap.release()
         if not self.headless and self.gui_queue is None:
             cv2.destroyAllWindows()
         logger.info("Pipeline stopped. Log: %s", self.exp_logger.get_log_path())

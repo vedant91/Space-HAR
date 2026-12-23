@@ -7,7 +7,7 @@ From the application directory, run the offline editor.
 ```
 
 Type one action per line. The preview shows the confirmation method before saving.
-**Save and start** opens the camera dashboard. **Save project** creates a reusable JSON file.
+**Save and start** opens the [monitor](monitor.md). **Save project** creates a reusable JSON file.
 Use the included transfer example with a camera or replace `--camera 0` with `--video recording.mp4`.
 
 ```sh
@@ -17,13 +17,13 @@ Use the included transfer example with a camera or replace `--camera 0` with `--
 ### Analyse any video
 
 ```sh
-.venv/bin/python main.py --pick-video              # file dialog, then the monitor with the 3D skeleton
+.venv/bin/python main.py --pick-video              # file dialog, then the monitor with the 3D body
 .venv/bin/python main.py --pick-video --project projects/my-project.json
 ```
 
-The monitor estimates a body skeleton from one camera and shows it in four views next to the
-video (`--viz-3d refined` is the default for `--pick-video`); it is an estimate, not a measured
-3D model. Verified on an AI-generated clip with no labels.
+The monitor turns each person's skeleton into a posed 3D body, over the video and large
+beside it ([how it works and how well](body-3d.md)). It is an estimate from one camera, not a
+measured 3D model. `--viz-3d refined` still shows the older skeleton in four views.
 
 ### Reuse the trained BAS actions
 
@@ -42,9 +42,9 @@ retained for 0.55 seconds during occlusion. These are visual heuristics. Camera 
 similar objects, or occlusion may affect results.
 
 For an instruction such as “Verify the seal is intact”, “Pick up the white box” or
-“Throw the red box into the designated net”, the dashboard waits for **Confirm performed
-by crew**. The session log distinguishes crew and model completion. These steps need
-the interactive dashboard. The classification of an examination gesture alone cannot
+“Throw the red box into the designated net”, the monitor waits for **Confirm the crew
+did this**. The session log distinguishes crew and model completion. These steps need
+the monitor, not `--headless`. The classification of an examination gesture alone cannot
 establish the result of a check. Write the result as a separate line.
 
 ### Name your own objects (pick, move, place anything)
@@ -64,7 +64,7 @@ only the objects do.
    | Pick up the laptop [from rack a] | a hand or forearm on the laptop once it has left where it rested |
    | Move the laptop | the laptop travelled one object size while a hand stayed on it |
    | Place the laptop in rack b | last touched inside rack b, the hand then seen moving clear, the laptop at rest there for 1 s |
-   | anything else ("Check the laptop powers on") | nothing: **Confirm performed by crew** |
+   | anything else ("Check the laptop powers on") | nothing: **Confirm the crew did this** |
 
    Either hand counts. A sentence that only *sounds* like an action ("Take a photo of the
    laptop", "Set the timer to 10 minutes") is refused with a hint; start the line with
