@@ -44,7 +44,26 @@ REST_SIZES = 0.15       # spread of positions over REST_S that counts as still
 REST_S = 1.0
 LOST_S = 0.5            # longer without a detection: identity is not carried over
 
+GAP_S = 0.12            # a detection gap longer than this must reappear overlapping its last box
+
 Box = Tuple[float, float, float, float]
+
+
+def _iou(a, b) -> float:
+    ix, iy = max(0.0, min(a[2], b[2]) - max(a[0], b[0])), max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    inter = ix * iy
+    return float(inter / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter + 1e-9))
+
+
+def _shift(box, ref) -> float:
+    """Translation of a box from a reference box. Per axis, an edge pair counts
+    only when both edges moved the same way: a hand covering the object shrinks
+    its box (edges move toward each other) without the object moving."""
+    out = []
+    for lo, hi in ((0, 2), (1, 3)):
+        a, b = box[lo] - ref[lo], box[hi] - ref[hi]
+        out.append(0.0 if a * b <= 0 else (min(a, b) if a > 0 else max(a, b)))
+    return float(np.hypot(*out))
 
 
 @dataclass(frozen=True)
@@ -85,9 +104,9 @@ class CarryVerifier:
     def __init__(self, label: str, target: Region, source: Optional[Region] = None):
         self.label, self.target, self.source = label, target, source
         self.events: List[Tuple[str, float]] = []
-        self._pos = self._size = self._seen = None
-        self._rest_pos = None         # where it last rested untouched
-        self._pick_pos = None
+        self._pos = self._size = self._seen = self._box = None
+        self._rest_box = None         # where it last rested untouched
+        self._pick_box = None
         self._touch_t = None
         self._window: Deque[Tuple[float, np.ndarray, bool]] = deque()
 
@@ -99,10 +118,13 @@ class CarryVerifier:
         """The detection of this label nearest the last position. Before the
         first lock, the one inside the source region (if any)."""
         cands = [np.asarray(b, dtype=np.float32) for lab, b in detections if lab == self.label]
-        if self._seen is not None and t - self._seen > LOST_S:
-            self._pos = None          # identity lost: lock again like at the start
+        if self._seen is not None and not 0 <= t - self._seen <= LOST_S:
+            self._pos = None          # identity lost (or time went backwards): lock again like at the start
+            if t < self._seen:
+                self._window.clear()
+                self._touch_t = None
         if self._pos is None:
-            if self.source is not None:
+            if self.source is not None and not self.events:   # after the pick the object may be anywhere
                 cands = [b for b in cands if self.source.contains(((b[0] + b[2]) / 2, (b[1] + b[3]) / 2))]
             if len(cands) != 1:       # none, or ambiguous: wait for a single candidate
                 return None
@@ -113,6 +135,8 @@ class CarryVerifier:
         i = int(np.argmin([np.linalg.norm(c - self._pos) for c in centers]))
         if np.linalg.norm(centers[i] - self._pos) > 3 * self._size:   # a jump: another object
             return None
+        if t - self._seen > GAP_S and _iou(cands[i], self._box) < 0.1:
+            return None   # missing for a few frames, then a box elsewhere: not proof it is the same object
         return tuple(cands[i])
 
     def update(self, t: float, detections: Sequence, hands: np.ndarray) -> List[str]:
@@ -125,7 +149,7 @@ class CarryVerifier:
         pos = np.array([(x0 + x1) / 2, (y0 + y1) / 2], dtype=np.float32)
         size = max(x1 - x0, y1 - y0)
         self._size = size if self._size is None else 0.8 * self._size + 0.2 * size
-        self._pos, self._seen = pos, t
+        self._pos, self._seen, self._box = pos, t, np.array(box, dtype=np.float32)
 
         m = CONTACT_MARGIN * self._size
         touching = bool(len(hands)) and bool(np.any(
@@ -146,12 +170,12 @@ class CarryVerifier:
         phase = len(self.events)
         if phase == 0:
             if not held:
-                if rested or self._rest_pos is None:
-                    self._rest_pos = pos
-            elif self._rest_pos is not None and np.linalg.norm(pos - self._rest_pos) >= PICK_SIZES * self._size:
-                self._pick_pos = self._rest_pos
+                if rested or self._rest_box is None:
+                    self._rest_box = self._box
+            elif self._rest_box is not None and _shift(self._box, self._rest_box) >= PICK_SIZES * self._size:
+                self._pick_box = self._rest_box
                 new.append("pick")
-        elif phase == 1 and np.linalg.norm(pos - self._pick_pos) >= MOVE_SIZES * self._size:
+        elif phase == 1 and _shift(self._box, self._pick_box) >= MOVE_SIZES * self._size:
             new.append("move")
         elif phase == 2 and rested and self.target.contains(pos):
             new.append("place")
@@ -184,6 +208,25 @@ class CarryRun:
 
     def reset(self) -> None:
         self.verifiers = {obj: CarryVerifier(obj, slot["target"], slot["source"]) for obj, slot in self._per.items()}
+        self.pending: List[str] = []
+
+    def deliver(self, new: Sequence[str], machine) -> int:
+        """Give the state machine the events seen so far, in order. An event is
+        one-shot (the verifier cannot repeat it), so one that arrives while an
+        earlier step is still expected, a crew-confirmed step for instance, is
+        kept and offered again each frame: the machine raises its out-of-order
+        hold once, and confirms the step when it becomes the expected one.
+        Returns the step ID of the last event offered, or 0."""
+        self.pending.extend(new)
+        last, keep = 0, []
+        for action in self.pending:
+            if not any(s.get("action") == action for s in machine.steps[machine.current_step_idx:]):
+                continue                          # no step left for it
+            last = machine.verified_transfer(action, 1.0) or last
+            if any(s.get("action") == action for s in machine.steps[machine.current_step_idx:]):
+                keep.append(action)
+        self.pending = keep
+        return last
 
     def observe(self, t: float, detections: Iterable, pose, frame_wh: Tuple[int, int]) -> List[str]:
         w, h = frame_wh

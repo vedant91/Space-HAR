@@ -1053,8 +1053,10 @@ class HARPipeline:
         if getattr(self, "carry", None):
             while not self.manual_requests.empty():
                 self.state_machine.confirm_manual(self.manual_requests.get_nowait())
-            for action in self.carry.observe(t, self._prev_dets, self._observed_pose, (FRAME_WIDTH, FRAME_HEIGHT)):
-                self._last_pred = self.state_machine.verified_transfer(action, 1.0), 1.0
+            step = self.carry.deliver(self.carry.observe(t, self._prev_dets, self._observed_pose,
+                                                        (FRAME_WIDTH, FRAME_HEIGHT)), self.state_machine)
+            if step:
+                self._last_pred = step, 1.0
             self._guide_waiting(t)
             return 1
         if getattr(self, "transfer", None):

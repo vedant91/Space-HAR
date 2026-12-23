@@ -383,3 +383,24 @@ def test_legacy_rack_checkpoint_is_gated_by_the_config_rack_default(tmp_path, ti
     from pipeline.provenance import uses_detections
     assert uses_detections({"feature_layout": "pose132"})                       # config default: on
     assert not uses_detections({"feature_layout": "pose132", "rack_normalized": False})
+
+
+def test_pose_cache_is_keyed_on_frame_content(make_take, tmp_path, monkeypatch):
+    """Same frame count and last-frame mtime, different pixels: not a cache hit."""
+    import os
+
+    import cv2
+    import pipeline.har_pipeline as har_pipeline
+
+    bs = import_tool("build_sequences")
+    monkeypatch.setattr(bs, "DETECTOR_BACKEND", "yolo")
+    monkeypatch.setattr(har_pipeline, "_make_box_detector", lambda w, h: YOLOBoxDetector(SHA_A))
+    take = make_take(tmp_path / "ds", index=0, n_frames=3)
+    cam = take / "payload_a"
+    run = lambda: bs._frame_inputs(str(tmp_path / "ds"), take, cam, "groundtruth", True)[3]["cache"]
+    assert run() == "miss" and run() == "hit"
+    last = sorted((cam / "frames").glob("*.png"))[-1]
+    mtime = last.stat().st_mtime
+    cv2.imwrite(str(last), np.full((32, 48, 3), 200, np.uint8))
+    os.utime(last, (mtime, mtime))
+    assert run() == "miss"

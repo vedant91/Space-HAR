@@ -32,7 +32,8 @@ def transfer_action(line):
 
 
 CARRY_PHASES = ("pick", "move", "place")
-_ARTICLES = re.compile(r"\b(the|a|an|my|our)\b")
+# "a" and "an" only before another word: "rack a" is a name, "pick up a laptop" is a sentence.
+_ARTICLES = re.compile(r"\b(?:the|my|our)\b|\b(?:a|an)\b(?= \w)")
 _PICK = re.compile(r"(?:pick up|pick|grab|take|lift) (?P<obj>.+?)(?: from (?P<src>.+))?")
 _MOVE = re.compile(r"(?:move|carry|bring|transport|float) (?P<obj>.+?)(?: (?:to|toward|towards|into|onto|in) (?P<dst>.+))?")
 _PLACE = re.compile(r"(?:place|put|set|store|stow|leave|deposit|secure) (?P<obj>.+?) (?:in|on|at|into|onto|to|inside) (?P<dst>.+)")
@@ -40,6 +41,18 @@ _PLACE = re.compile(r"(?:place|put|set|store|stow|leave|deposit|secure) (?P<obj>
 
 def _name(text):
     return " ".join(_ARTICLES.sub(" ", re.sub(r"[^a-z0-9]+", " ", text.casefold())).split())
+
+
+def check_unique_names(names, what):
+    """Names must stay distinct, and nonempty, after the normalisation sentences are matched with."""
+    seen = {}
+    for name in names:
+        key = _name(name)
+        if not key:
+            raise ValueError(f"A {what} name needs letters or digits: {name!r}.")
+        if key in seen:
+            raise ValueError(f"{what.capitalize()}s {seen[key]!r} and {name!r} cannot be told apart in a sentence.")
+        seen[key] = name
 
 
 def carry_step(line, objects, regions):
@@ -50,9 +63,13 @@ def carry_step(line, objects, regions):
     must be the project's objects and regions; a recognised sentence naming
     anything else is an error, never silently manual. A sentence that matches
     no pattern stays a crew-confirmed step: the camera cannot see "check the
-    seal" or "read the gauge". A destination on "move" is refused, because
-    arrival is only verified by a place step.
+    seal" or "read the gauge". A line starting "Crew:" is always crew-confirmed,
+    for a sentence that starts like an action but is not one ("Crew: take a
+    photo of the laptop"). A destination on "move" is refused, because arrival
+    is only verified by a place step.
     """
+    if re.match(r"\s*crew\s*:", line, re.I):
+        return {"action": "manual"}
     text = _name(line)
     known_objects = {_name(o): o for o in objects}
     known_regions = {_name(r): r for r in regions}
@@ -60,7 +77,8 @@ def carry_step(line, objects, regions):
     def pick_of(group, table, what):
         key = _name(group)
         if key not in table:
-            raise ValueError(f"Unknown {what} {group.strip()!r} in {line!r}. Known: {', '.join(sorted(table.values())) or 'none'}.")
+            raise ValueError(f"Unknown {what} {group.strip()!r} in {line!r}. Known: {', '.join(sorted(table.values())) or 'none'}. "
+                             f"For a crew-confirmed step that only sounds like an action, start the line with 'Crew:'.")
         return table[key]
 
     for phase, pattern in (("pick", _PICK), ("move", _MOVE), ("place", _PLACE)):
@@ -121,8 +139,9 @@ def make_carry_procedure(name, instructions, objects, regions, voice=True):
     if not project_id or not lines:
         raise ValueError("Enter a project name with letters or digits and at least one instruction.")
     objects = [o.strip() for o in objects if o.strip()]
-    if not objects or len({_name(o) for o in objects}) != len(objects):
-        raise ValueError("List each object once, one name per line.")
+    if not objects:
+        raise ValueError("List at least one object, one name per line.")
+    check_unique_names(objects, "object")
     regions = check_regions(regions)
     steps = []
     for number, line in enumerate(lines, 1):

@@ -6,7 +6,7 @@ import math
 from pathlib import Path
 
 from config.procedure import (BAS_CHECKPOINT, TRANSFER_CHECKPOINT, bind_action, carry_step, check_carry_order,
-                              transfer_action)
+                              check_unique_names, transfer_action)
 from config.experiment_config import VOICE_ENABLED, VOICE_REMINDER_INTERVAL_SEC
 
 
@@ -55,6 +55,7 @@ def check_regions(regions) -> dict:
         if not ok or not (0 <= box[0] < box[2] <= 1 and 0 <= box[1] < box[3] <= 1):
             raise ValueError(f"region {name!r} must be [x0, y0, x1, y1] with 0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1")
         out[name] = tuple(float(v) for v in box)
+    check_unique_names(list(out), "region")
     return out
 
 
@@ -80,8 +81,11 @@ def load_project(path: str | Path) -> Project:
             if not isinstance(objects, list) or not objects:
                 raise ValueError("objects must be a nonempty list of names")
             objects = [_text(o, "objects") for o in objects]
+            check_unique_names(objects, "object")
             regions = check_regions(raw.get("regions", {}))
-            checkpoint = path.parent / _text(raw.get("detector"), "detector")
+            checkpoint = (path.parent / _text(raw.get("detector"), "detector")).resolve()
+            if not checkpoint.is_relative_to(path.parent):
+                raise ValueError("detector must name a file inside the project's folder (the weights are unpickled)")
             carry = {"objects": tuple(objects), "regions": regions, "detector": checkpoint}
         if checkpoint.suffix != ".pt":
             raise ValueError("checkpoint must name the activity classifier's .pt file")

@@ -110,7 +110,11 @@ def learn(checkpoint, training, audit, output, corrections=(), review_audit=(),
     model.classifier[-1] = head
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("xb") as stream:
-        torch.save(dict(ckpt, model_state=model.state_dict(), error_replay_audit=report), stream)
+        # The inherited manifest describes the parent's training; this checkpoint's head was refit on the replay data.
+        lineage = {"parent_training_data": ckpt.get("training_data"),
+                   "head_refit_sets": [str(training), *map(str, corrections)]}
+        torch.save(dict(ckpt, model_state=model.state_dict(), error_replay_audit=report,
+                        training_data=lineage), stream)
     return report
 
 

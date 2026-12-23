@@ -204,7 +204,7 @@ def _frame_inputs(dataset_dir: str, take_dir: Path, cam_dir: Path, pose_source: 
            "pose_input_width": int(POSE_INPUT_WIDTH),
            "det_conf": MEDIAPIPE_MIN_DET_CONF, "trk_conf": MEDIAPIPE_MIN_TRK_CONF,
            "upright": bool(upright), "frame_wh": [FRAME_WIDTH, FRAME_HEIGHT],
-           "n_frames": len(frames), "last_mtime": frames[-1].stat().st_mtime,
+           "n_frames": len(frames), "frames_sha256": sha256_files(frames),   # content, not just count and mtime
            **det_id}
     if pose_source == "hmr":   # only for hmr: existing MediaPipe caches keep their digests
         key.update(hmr_backend=HMR_TRAIN_BACKEND, hmr_contract=ROMP_CONTRACT_VERSION,

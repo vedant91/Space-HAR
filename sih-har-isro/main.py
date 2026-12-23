@@ -272,6 +272,8 @@ Modes:
     parser.add_argument("--pose-track", type=Path, help="Calibrated multiview NPZ for the reference video")
     parser.add_argument("--start-step", type=int, help="First expected step ID for a partial video recording")
     parser.add_argument("--video",    type=str,  default=None)
+    parser.add_argument("--pick-video", action="store_true",
+                        help="Choose the video in a file dialog; the monitor shows the 3D skeleton (refined) unless --viz-3d says otherwise")
     parser.add_argument("--setup-project", action="store_true", help="Create an offline checklist in the project editor")
     parser.add_argument("--project", type=Path, help="JSON procedure, activity checkpoint and voice settings")
     parser.add_argument("--headless", action="store_true")
@@ -295,7 +297,7 @@ Modes:
                             "costs one extra model call per HMR re-run regardless of "
                             "config.HMR_BACKEND. Off by default.")
     parser.add_argument("--detector-weights", help="YOLO payload checkpoint for this run")
-    parser.add_argument("--viz-3d", choices=["blazepose", "hmr", "lift", "refined"], default="blazepose",
+    parser.add_argument("--viz-3d", choices=["blazepose", "hmr", "lift", "refined"], default=None,
                         help="Source of the monitor's 3D view: BlazePose world landmarks "
                             "(default), BAS skeleton depth (lift), skeleton and RGB depth (hmr), or calibrated BAS pose (refined). "
                             "Display-only either way.")
@@ -304,6 +306,15 @@ Modes:
     parser.add_argument("--render", action="store_true",
                         help="For sim3d, rebuild and render all Blender frames before packaging")
     args = parser.parse_args()
+    if args.pick_video:
+        if args.video or args.headless or args.setup_project or args.mode != "pipeline":
+            parser.error("--pick-video opens a file dialog for the live monitor; drop --video, --headless and --setup-project")
+        from gui.pick_video import pick_video
+        chosen = pick_video()
+        if chosen is None:
+            sys.exit(0)
+        args.video = str(chosen)
+    args.viz_3d = args.viz_3d or ("refined" if args.pick_video else "blazepose")
     if args.setup_project:
         if args.project or args.headless or args.mode != "pipeline":
             parser.error("--setup-project opens the interactive project editor")

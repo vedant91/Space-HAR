@@ -133,3 +133,107 @@ def test_object_detector_refuses_weights_missing_an_object(tmp_path):
     from pipeline.carry import ObjectDetector
     with pytest.raises(FileNotFoundError, match="Train it"):
         ObjectDetector(tmp_path / "nope.pt", 0.5, ["computer"])
+
+
+def test_pick_video_returns_the_chosen_file_or_none(monkeypatch):
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PyQt6.QtWidgets import QFileDialog
+    from gui.pick_video import pick_video
+
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: ("/tmp/run one.mp4", "Video"))
+    assert str(pick_video()) == "/tmp/run one.mp4"
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: ("", ""))
+    assert pick_video() is None
+
+
+# ── review findings on the verifier ──────────────────────────────────────────
+
+def run_carry(verifier, frames):
+    """frames: (t, [(label, x, y, size)], hand_xy or None)."""
+    for t, boxes, hand in frames:
+        det = [(lab, (x - s / 2, y - s / 2, x + s / 2, y + s / 2)) for lab, x, y, s in boxes]
+        verifier.update(t, det, np.array([hand], np.float32) if hand else np.zeros((0, 2), np.float32))
+    return [e for e, _ in verifier.events]
+
+
+def test_verifier_keeps_following_after_a_pick_and_does_not_swap_objects():
+    from pipeline.carry import CarryVerifier, Region
+    target, source = Region("b", (0.6, 0.4, 0.9, 0.7)), Region("a", (0.1, 0.4, 0.4, 0.7))
+    rest = [(i * 0.1, [("box", 0.25, 0.55, 0.06)], None) for i in range(15)]
+    carried = [(1.5 + i * 0.1, [("box", x, 0.55, 0.06)], (x, 0.55)) for i, x in enumerate(np.linspace(0.25, 0.75, 20))]
+
+    # hidden for 0.9 s mid-carry (a hand over it), then seen again outside the source region
+    hidden = carried[:8] + [(3.4 + 0.0, [("box", 0.75, 0.55, 0.06)], None)]
+    settle = [(3.5 + i * 0.1, [("box", 0.75, 0.55, 0.06)], None) for i in range(15)]
+    assert run_carry(CarryVerifier("box", target, source), rest + hidden + settle)[-1] == "place"
+
+    # a neighbouring look-alike while the tracked box is missing: nothing is confirmed for the neighbour
+    v = CarryVerifier("box", target, None)
+    twins = [(i * 0.1, [("box", 0.25, 0.55, 0.06), ("box", 0.31, 0.55, 0.06)], None) for i in range(10)]
+    assert run_carry(v, twins) == []                                   # two candidates, never locked
+    v = CarryVerifier("box", target, Region("a1", (0.2, 0.5, 0.28, 0.6)))
+    start = [(i * 0.1, [("box", 0.25, 0.55, 0.06), ("box", 0.31, 0.55, 0.06)], None) for i in range(12)]
+    gap = [(1.2 + 0.3 + i * 0.05, [("box", 0.31, 0.55, 0.06)], (0.31, 0.55)) for i in range(15)]  # hand on the neighbour
+    assert run_carry(v, start + gap) == []
+
+
+def test_a_shrinking_box_is_not_a_lift_and_time_restarts_cleanly():
+    from pipeline.carry import CarryVerifier, Region
+    v = CarryVerifier("box", Region("b", (0.6, 0.4, 0.9, 0.7)), None)
+    rest = [(i * 0.1, [("box", 0.25, 0.55, 0.08)], None) for i in range(15)]
+    covered = [(1.5 + i * 0.1, [("box", 0.25, 0.55, 0.08 - 0.003 * i)], (0.25, 0.55)) for i in range(10)]   # hand closes over it
+    assert run_carry(v, rest + covered) == []
+    again = [(i * 0.1, [("box", 0.25, 0.55, 0.08)], None) for i in range(15)]                           # clock restarts at 0
+    run_carry(v, again)
+    assert len(v._window) <= 12
+
+
+def test_events_arriving_before_their_step_are_kept_until_it_is_expected(tmp_path, monkeypatch):
+    """A manual step first, then pick, move, place: the carry events happen
+    while the crew step is still pending and must not be lost."""
+    from pipeline.carry import CarryRun
+    from pipeline.state_machine import ExperimentStateMachine
+
+    project = load_project(write(tmp_path, steps=[
+        {"id": 1, "name": "Check the computer is powered", "action": "manual"},
+        {"id": 2, "name": "Pick up the computer from rack a", "action": "pick:computer"},
+        {"id": 3, "name": "Move the computer", "action": "move:computer"},
+        {"id": 4, "name": "Place the computer in rack b", "action": "place:computer"}]))
+    machine = ExperimentStateMachine(project.steps)
+    run = CarryRun(project.steps, project.carry["regions"])
+    run.deliver(["pick:computer"], machine)
+    run.deliver(["move:computer"], machine)
+    run.deliver(["place:computer"], machine)
+    assert machine.expected_step_id == 1 and machine.recovery_required        # held, the crew is asked, nothing credited
+    assert machine.confirm_manual(1)
+    run.deliver([], machine)                                                   # the held events are offered again
+    done = [s["id"] for s in machine.get_status_summary()["steps"] if s["status"] == "COMPLETED"]
+    assert done == [1, 2, 3, 4]
+
+
+def test_names_that_collide_and_manual_sentences():
+    from config.procedure import check_unique_names
+    for names in (["Rack-A", "rack a"], ["laptop", "the laptop"], ["!!!"]):
+        with pytest.raises(ValueError):
+            check_unique_names(names, "region")
+    check_unique_names(["rack a", "rack b"], "region")
+    with pytest.raises(ValueError, match="cannot be told apart"):
+        check_regions({"rack a": [0.1, 0.4, 0.4, 0.7], "Rack-A": [0.6, 0.4, 0.9, 0.7]})
+    check_unique_names(["rack a", "rack"], "region")        # distinct: "a" is part of a name at the end of a phrase
+    # "rack a" at the end of a sentence is the region, "a laptop" is an article
+    assert carry_step("Place the laptop in rack a", ["laptop"], {"rack a": [0, 0, 1, 1], "rack b": [0, 0, 1, 1]})["to"] == "rack a"
+    assert carry_step("Pick up a laptop", ["laptop"], REGIONS)["object"] == "laptop"
+    # a sentence that merely sounds like an action: refused with the way out, and the way out works
+    with pytest.raises(ValueError, match="Crew:"):
+        carry_step("Take a photo of the laptop", ["laptop"], REGIONS)
+    assert carry_step("Crew: take a photo of the laptop", ["laptop"], REGIONS) == {"action": "manual"}
+    data = make_carry_procedure("X", "Crew: set the timer to 10 minutes\nPick up the laptop", ["laptop"], REGIONS)
+    assert [s["action"] for s in data["steps"]] == ["manual", "pick:laptop"]
+
+
+def test_project_detector_stays_in_its_folder(tmp_path):
+    for bad in ("../elsewhere.pt", "/tmp/elsewhere.pt"):
+        with pytest.raises(ValueError, match="inside the project's folder"):
+            load_project(write(tmp_path, detector=bad))
+    assert load_project(write(tmp_path, detector="sub/d.pt")).carry["detector"] == tmp_path / "sub" / "d.pt"

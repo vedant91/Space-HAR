@@ -87,6 +87,8 @@ class YOLOBoxDetector:
         os.environ.setdefault("YOLO_OFFLINE", "True")
         from ultralytics import YOLO   # type: ignore
         self.model = YOLO(str(weights_path))
+        if hashlib.sha256(weights_path.read_bytes()).hexdigest() != self.weights_sha256:
+            raise RuntimeError(f"{weights_path} changed while it was being loaded; the recorded identity would describe other weights.")
         # Checkpoint class IDs depend on the dataset used for training.
         names = self.model.names
         aliases = {"main_box_open": "main_box", "main_box_closed": "main_box"}

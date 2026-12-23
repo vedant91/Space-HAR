@@ -138,6 +138,13 @@ def train(dataset: Path, names, out: Path, project: Path | None = None, epochs=6
     os.environ.setdefault("YOLO_OFFLINE", "True")
     if not base.is_file():
         raise FileNotFoundError(f"Base detector missing: {base}. One-time download: yolo11n.pt from the Ultralytics assets release.")
+    if project is not None:
+        from config.procedure import _name
+        data = json.loads(project.read_text(encoding="utf-8"))
+        if data.get("library") != "carry" or out.resolve() != (project.resolve().parent / str(data.get("detector"))).resolve():
+            raise ValueError(f"--out must be the project's detector ({data.get('detector')!r}), so the threshold lands on these weights.")
+        if {_name(n) for n in names} != {_name(o) for o in data.get("objects", [])}:
+            raise ValueError(f"--names must be the project's objects: {', '.join(data.get('objects', []))}.")
     items = read_dataset(dataset, names)
     train_rows, val_rows = split_blocks(items)
     check_counts(train_rows, val_rows, names)
@@ -159,13 +166,16 @@ def train(dataset: Path, names, out: Path, project: Path | None = None, epochs=6
         best = root / "run" / "fit" / "weights" / "best.pt"
         threshold, metrics = choose_threshold(best, val_rows, names, device)
         out.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(best, out)
+        staged = out.with_name(out.name + ".new")
+        shutil.copy2(best, staged)
+        staged.replace(out)          # the old detector stays whole until the new one is complete
 
     manifest = {"names": list(names), "threshold": threshold, "frames": {"train": len(train_rows), "held_out": len(val_rows)},
                 "frames_per_object": per_object, "held_out": metrics, "warnings": warnings, "epochs": epochs, "imgsz": imgsz,
                 "base_sha256": hashlib.sha256(base.read_bytes()).hexdigest(),
                 "weights_sha256": hashlib.sha256(out.read_bytes()).hexdigest(),
-                "evidence": "held-out frames of the same videos and camera; not a second site"}
+                "evidence": "the same held-out frames choose the epoch, the threshold and report these scores, so they are "
+                            "optimistic; same videos and camera, not a second site"}
     out.with_suffix(".manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     if project is not None:
         data = json.loads(project.read_text(encoding="utf-8"))
