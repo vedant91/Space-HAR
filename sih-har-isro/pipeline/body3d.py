@@ -54,6 +54,23 @@ BENDS = np.array([(B[a], B[b]) for a, b in (("chest", "l_uarm"), ("chest", "r_ua
 
 # ── lift ─────────────────────────────────────────────────────────────────
 
+def close_up(xy, seen):
+    """Head and both shoulders only, as a webcam on a desk shows. The network never learned this, so the body is the
+    rest pose fitted to the shoulders; only what was seen is drawn solid."""
+    across = xy[L_SH] - xy[R_SH]                       # the person's left, image right when they face the camera
+    width = float(np.linalg.norm(across))
+    if width < 1e-6:
+        return None
+    side, middle = across / width, (xy[L_SH] + xy[R_SH]) / 2
+    down = np.array([-side[1], side[0]])
+    out = REST * (width / (REST[L_SH, 0] - REST[R_SH, 0]))
+    if down @ (middle - xy[:5][seen[:5]].mean(0)) < 0:  # down is away from the head; if not, they face away
+        down, out[:, 2] = -down, -out[:, 2]
+    out[:, :2] = middle + np.outer(out[:, 0], side) + np.outer(out[:, 1] - out[L_SH, 1], down)
+    out[:17][seen, :2] = xy[seen]
+    return out.astype(np.float32)
+
+
 def encode(xy, seen, xp=np):
     """Batched 2D joints -> (network input, root, scale). Shared by training (xp=torch) and
     runtime: coordinates relative to the visible shoulders, in units of the visible body's spread."""
@@ -79,10 +96,10 @@ class Lifter:
             self.w = {k: z[k].astype(np.float32) for k in z.files}
 
     def __call__(self, xy, seen):
-        """None when no shoulder or fewer than three body joints are visible."""
+        """None when too little is visible: no shoulder, or fewer than three body joints and not head with both shoulders."""
         xy, seen = np.asarray(xy, np.float32), np.asarray(seen, bool)
         if not seen[5:7].any() or seen[5:].sum() < 3:
-            return None
+            return close_up(xy, seen) if seen[5:7].all() and seen[:5].any() else None
         x, root, scale = encode(xy[None], seen[None])
         layer = lambda name, v: v @ self.w[name + ".weight"].T + self.w[name + ".bias"]
         h = np.maximum(layer("first", x.astype(np.float32)), 0)

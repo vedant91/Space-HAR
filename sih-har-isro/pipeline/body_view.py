@@ -60,6 +60,11 @@ def trusted(p):
     return seen
 
 
+def near_camera(p, width):
+    """Someone near a webcam: a clear face over two shoulders that fill a good part of the picture."""
+    return p[:5, 2].max() >= .7 and p[[L_SH, R_SH], 2].min() >= .5 and np.linalg.norm(p[L_SH, :2] - p[R_SH, :2]) > .2 * width
+
+
 def lean(p):
     """Degrees to turn the picture by so that this person stands upright; 0 when shoulders or hips are not seen."""
     shoulders, hips = (p[ix][p[ix, 2] >= SEEN, :2] for ix in ([L_SH, R_SH], [L_HIP, R_HIP]))
@@ -218,11 +223,12 @@ class BodyView:
         """Everyone in this frame, and what was seen in each view of it. The plain frame is mostly enough. Shrunk and
         turned copies are searched too when someone we follow is weak or missing, now and then in an empty room, and
         every tenth frame for newcomers."""
+        width = bgr.shape[1]
         good = lambda views: [p for p, votes in vision_pose.fuse(views)
-                              if trusted(p)[5:].sum() >= 4 and (votes > 1 or p[5:, 2].sum() >= 3)]
+                              if near_camera(p, width) or trusted(p)[5:].sum() >= 4 and (votes > 1 or p[5:, 2].sum() >= 3)]
         views = [self.eyes.look(bgr)]
         found = good(views)
-        strong = [p for p in found if (p[5:13, 2] >= .5).sum() >= 5]
+        strong = [p for p in found if (p[5:13, 2] >= .5).sum() >= 5 or near_camera(p, width)]
         near = [[vision_pose.same_person(q.last_seen(), p, reach=.35) for p in strong] for q in self.people]
         held = min(sum(map(any, near)), sum(map(any, zip(*near))))         # one person seen twice does not make two
         if held >= len(self.people) and self.frame % (10 if strong else 5):

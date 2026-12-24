@@ -285,6 +285,7 @@ function write() {
   list($("health"), health(), ([key, value, colour]) => [node("div", [node("dt", key), node("dd", value, { className: colour })])]);
   put($("source"), state.source ?? (run === null ? "" : "Live"));
   put($("message"), shown || frames.length ? "" : state.phase === "loading" ? "Loading the models" : live ? "Waiting for the first picture" : state.phase === "error" ? "No picture" : "");
+  $("open").disabled = $("camera").disabled = !link || state.phase === "loading";
   $("again").disabled = !link || state.phase === "loading";
   $("stop").disabled = !live;
 

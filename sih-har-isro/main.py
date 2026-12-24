@@ -307,7 +307,14 @@ Modes:
     parser.add_argument("--activity-checkpoint", help="Preview a BAS activity classifier checkpoint for this run")
     parser.add_argument("--pose-track", type=Path, help="Calibrated multiview NPZ for the reference video")
     parser.add_argument("--start-step", type=int, help="First expected step ID for a partial video recording")
-    parser.add_argument("--video",    type=str,  default=None)
+    shown = parser.add_mutually_exclusive_group()
+    shown.add_argument("--video",    type=str,  default=None, help="Watch a video file instead of the camera")
+    samples = Path(__file__).resolve().parent / "samples"
+    shown.add_argument("--demo", dest="video", action="store_const", const=str(samples / "complete_run_spacesuit.mp4"),
+                       help="Watch the sample in which all eight steps are done")
+    shown.add_argument("--deviation", dest="video", action="store_const",
+                       const=str(samples / "step_3_left_out_then_corrected.mp4"),
+                       help="Watch the sample in which a step is left out, then corrected")
     parser.add_argument("--pick-video", action="store_true",
                         help="Choose the video in a file dialog")
     parser.add_argument("--setup-project", action="store_true", help="Create an offline checklist in the project editor")

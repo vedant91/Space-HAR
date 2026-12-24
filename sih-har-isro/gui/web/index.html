@@ -18,6 +18,8 @@
     <a href="#settings">Settings</a>
   </nav>
   <div id="controls" hidden>
+    <button id="open" type="button" class="main">Open video</button>
+    <button id="camera" type="button" class="main">Use camera</button>
     <button id="again" type="button">Restart</button>
     <button id="stop" type="button">Stop</button>
   </div>
@@ -108,7 +110,6 @@
     <ul id="choice" class="rows"></ul>
   </section>
   <section id="chosen" class="panel" aria-live="polite"></section>
-  <input id="file" type="file" accept=".mp4,.mov,.m4v,.avi,.mkv,.webm" hidden>
   <datalist id="known"></datalist>
 </main>
 
@@ -134,6 +135,7 @@
   </section>
 </main>
 
+<input id="file" type="file" accept=".mp4,.mov,.m4v,.avi,.mkv,.webm" hidden>
 <p id="notice" role="alert" hidden></p>
 </body>
 </html>

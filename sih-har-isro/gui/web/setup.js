@@ -38,24 +38,32 @@ function choice() {
 }
 
 const maySwitch = name => !current().live || confirm(`Stop the running experiment and start ${name}?`);
+const show = async (path, body) => { if (await ask(path, body)) location.hash = "#monitor"; };
+
+/** `of`: "experiment=…&" for a chosen experiment, "" for the one that is running. */
+const useCamera = (name, of) => { if (maySwitch(name)) show(`/camera?${of}`); };
+
+function useVideo(name, of) {
+  const file = $("file");
+  file.onchange = () => {
+    const video = file.files[0];
+    file.value = "";
+    if (!video || !maySwitch(name)) return;
+    notice(`Opening ${video.name}`);
+    show(`/open?name=${encodeURIComponent(video.name)}&${of}`, video);
+  };
+  file.click();
+}
 
 function describe() {
   const e = data.experiments.find(e => e.file === chosen);
-  const start = async (path, body) => { if (await ask(`${path}experiment=${encodeURIComponent(e.file)}`, body)) location.hash = "#monitor"; };
+  const of = `experiment=${encodeURIComponent(e.file)}&`;
   const parts = [node("header", [node("h2", e.name), ...e.editable ? [button("Edit", () => edit(e))] : []])];
   if (e.problem) parts.push(node("p", e.problem, { className: "warn" }));
   else {
-    const file = $("file");
-    file.onchange = async () => {
-      const video = file.files[0];
-      file.value = "";
-      if (!video || !maySwitch(e.name)) return;
-      notice(`Opening ${video.name}`);
-      start(`/open?name=${encodeURIComponent(video.name)}&`, video);
-    };
     parts.push(node("div", [
-      button(`Start with camera ${data.settings.camera}`, () => { if (maySwitch(e.name)) start("/camera?"); }, { className: "main" }),
-      button("Start with a video file", () => file.click()),
+      button(`Start with camera ${data.settings.camera}`, () => useCamera(e.name, of), { className: "main" }),
+      button("Start with a video file", () => useVideo(e.name, of)),
     ], { className: "actions" }));
   }
   if (e.steps.length) parts.push(node("ol", e.steps.map((s, i) => node("li", [node("b", String(i + 1)), node("span", s.name), who(s.crew)])), { className: "rows steps" }));
@@ -201,5 +209,7 @@ async function settings() {
 /** Returns what to do when one of these pages is opened. */
 export function setup(monitor) {
   current = monitor.current;
+  $("open").onclick = () => useVideo(current().title, "");
+  $("camera").onclick = () => useCamera(current().title, "");
   return { experiments, runs, settings };
 }

@@ -19,6 +19,10 @@
 
 The camera picture stays as it is, with thin skeleton lines over it. Beside it stands a plain 3D body in the same pose, with its skeleton and the payload boxes. Parts of the body that the camera cannot see are translucent, because they are estimates.
 
+**Upside down.** There is no floor in orbit. The step model did not train on this run (it did help choose settings), and all eight steps were confirmed.
+
+<img src="sih-har-isro/docs/readme/console-upside-down.png" alt="Console: a crew member hanging upside down at the payload rack; the 3D body beside it is upside down too, and seven steps are already confirmed" width="100%">
+
 **In a spacesuit, floating at an angle.** Seven of eight steps are confirmed.
 
 <img src="sih-har-isro/docs/readme/console-render.png" alt="Console: a suited astronaut leaning at the payload rack holds the yellow box; the 3D body beside it leans the same way" width="100%">
@@ -78,7 +82,7 @@ The eight steps: approach the main box, open it, pick, examine and place the red
 
 | 18 runs, measured on 24 December 2026 | |
 |---|---:|
-| Three-second windows with the right step (guessing gives 12.5%) | **93.4%** |
+| Three-second windows with the right step (guessing gives 12.5%) | **93.4%** (93.9, 92.8, 93.5 in the three trainings) |
 | Complete runs followed to the end, 8 of 8 steps | **15 of 15** |
 | Runs with a false alarm | **0 of 18** |
 | Runs with a wrong or missing step that were noticed | 2 of 3 |
@@ -111,16 +115,19 @@ source .venv/bin/activate            # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-Then start it with a sample. The console opens in the browser.
+Then start it. The console opens in the browser.
 
 ```sh
-python main.py --video samples/step_3_left_out_then_corrected.mp4
+python main.py --deviation     # a step is left out, the alarm, the correction
 ```
+
+**With your own video or camera:** start `python main.py` and use **Open video** or **Use camera** at the top of the page. For the 3D body, sit far enough back that your shoulders are in the picture; with your arms in view too, it follows them.
 
 | To do this | Run |
 |---|---|
 | Watch the camera | `python main.py --camera 0` |
-| Watch a complete run | `python main.py --video samples/complete_run_spacesuit.mp4` |
+| Watch a complete run | `python main.py --demo` |
+| Watch a video file | `python main.py --video <file>` |
 | Let others in the network watch | `python main.py --camera 0 --share` |
 | Send the video to an IP address | on the Settings page, or `--stream --stream-host <address>` |
 | Check that everything is there | `python main.py --mode status` |
@@ -160,7 +167,7 @@ sih-har-isro/
 ├── pipeline/      looking, naming the step, checking the order, voice, log, stream
 ├── gui/           the console
 ├── models/        every model the program uses
-├── samples/       three videos to try it with
+├── samples/       videos to try it with
 ├── blender/       the digital twin that makes the training data
 ├── train/ tools/  training and measuring
 ├── tests/         266 tests

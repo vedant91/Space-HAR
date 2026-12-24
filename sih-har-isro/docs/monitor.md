@@ -5,6 +5,8 @@
 ```sh
 python main.py                               # the camera set on the Settings page
 python main.py --video clip.mp4
+python main.py --demo                        # the sample with all eight steps
+python main.py --deviation                   # the sample with a step left out, then corrected
 python main.py --project projects/my-project.json --camera 1
 ```
 
@@ -12,6 +14,9 @@ opens an operations console in your browser. Any current browser with WebGL 2 wi
 from this machine, so it works offline.
 
 ## Monitor
+
+**Open video** and **Use camera**, at the top of the page, run the same experiment from a video file or from
+the camera set on the Settings page.
 
 The bar at the top answers one question: is the experiment going right?
 
