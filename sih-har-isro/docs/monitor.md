@@ -1,5 +1,7 @@
 # The monitor
 
+![The Monitor page during a hold and its correction](readme/console.gif)
+
 ```sh
 python main.py                               # the camera set on the Settings page
 python main.py --video clip.mp4

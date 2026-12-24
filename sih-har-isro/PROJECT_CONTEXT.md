@@ -1,5 +1,8 @@
 # Project context — ISRO BAS Human Activity Recognition
 
+> **History, not the current state.** The step model described below as broken was replaced on 23 December 2026.
+> Today's state and results are in the [README](../README.md) and in [docs/bas-perception.md](docs/bas-perception.md).
+
 Snapshot as of **2026-09-24**. Single source for "what is this, what exists,
 what is happening, what is next". Companion docs:
 

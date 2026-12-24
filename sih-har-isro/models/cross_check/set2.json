@@ -1,0 +1,1099 @@
+{
+ "evidence": "synthetic Blender renders",
+ "dataset": "crew_train",
+ "code_revision": "c3552cd0b13075198335833463dfc6ad8607807c+dirty",
+ "activity_model": "fold2.pt",
+ "activity_model_sha256": "6375ef16eeeb9aeb613e0b2b32eeebaf269412b2d8967ac726855df4a6a68480",
+ "detector": "yolo_boxes.pt",
+ "detector_sha256": "3a08f07fce8419ecd439c15c22220d321eac7bf00299dbd840bb9bf1763ea992",
+ "metrics": {
+  "object_recall": {
+   "good": 1660,
+   "of": 1744,
+   "rate": 0.9518,
+   "low": 0.9149,
+   "high": 0.9805
+  },
+  "object_precision": {
+   "good": 1663,
+   "of": 1885,
+   "rate": 0.8822,
+   "low": 0.8049,
+   "high": 0.9787
+  },
+  "object_hidden": {
+   "good": 73,
+   "of": 2100,
+   "rate": 0.0348,
+   "low": 0.0005,
+   "high": 0.0961
+  },
+  "body_found": {
+   "good": 2032,
+   "of": 2032,
+   "rate": 1.0,
+   "low": 0.9985,
+   "high": 1.0
+  },
+  "wrist_seen": {
+   "good": 2026,
+   "of": 3418,
+   "rate": 0.5927,
+   "low": 0.5317,
+   "high": 0.6522
+  },
+  "wrist_pck": {
+   "good": 2019,
+   "of": 3418,
+   "rate": 0.5907,
+   "low": 0.3666,
+   "high": 0.8296
+  },
+  "arm_pck": {
+   "good": 4643,
+   "of": 8560,
+   "rate": 0.5424,
+   "low": 0.2856,
+   "high": 0.8332
+  },
+  "activity_accuracy": {
+   "good": 1140,
+   "of": 1228,
+   "rate": 0.9283,
+   "low": 0.9063,
+   "high": 0.9496
+  },
+  "procedure_complete": {
+   "good": 5,
+   "of": 5,
+   "rate": 1.0,
+   "low": 0.4,
+   "high": 1.0
+  },
+  "procedure_false": {
+   "good": 0,
+   "of": 45,
+   "rate": 0.0,
+   "low": 0.0,
+   "high": 0.0667
+  },
+  "order_alarm": {
+   "good": 1,
+   "of": 1,
+   "rate": 1.0,
+   "low": 0.0,
+   "high": 1.0
+  },
+  "order_false": {
+   "good": 0,
+   "of": 6,
+   "rate": 0.0,
+   "low": 0.0,
+   "high": 0.5
+  },
+  "pick_recall": {
+   "good": 11,
+   "of": 12,
+   "rate": 0.9167,
+   "low": 0.75,
+   "high": 1.0
+  },
+  "move_recall": {
+   "good": 12,
+   "of": 12,
+   "rate": 1.0,
+   "low": 0.75,
+   "high": 1.0
+  },
+  "place_recall": {
+   "good": 0,
+   "of": 4,
+   "rate": 0.0,
+   "low": 0.0,
+   "high": 0.75
+  },
+  "carry_false": {
+   "good": 3,
+   "of": 89,
+   "rate": 0.0337,
+   "low": 0.0,
+   "high": 0.0778
+  },
+  "pick_delay_s_median": 1.15
+ },
+ "by_outfit": {
+  "shirt": {
+   "object_recall": {
+    "good": 1150,
+    "of": 1226,
+    "rate": 0.938,
+    "low": 0.8914,
+    "high": 0.9741
+   },
+   "object_precision": {
+    "good": 1150,
+    "of": 1357,
+    "rate": 0.8475,
+    "low": 0.7705,
+    "high": 0.9781
+   },
+   "object_hidden": {
+    "good": 73,
+    "of": 1346,
+    "rate": 0.0542,
+    "low": 0.0015,
+    "high": 0.138
+   },
+   "body_found": {
+    "good": 1380,
+    "of": 1380,
+    "rate": 1.0,
+    "low": 0.9978,
+    "high": 1.0
+   },
+   "wrist_seen": {
+    "good": 1402,
+    "of": 2337,
+    "rate": 0.5999,
+    "low": 0.5253,
+    "high": 0.6683
+   },
+   "wrist_pck": {
+    "good": 1318,
+    "of": 2337,
+    "rate": 0.564,
+    "low": 0.2522,
+    "high": 0.8519
+   },
+   "arm_pck": {
+    "good": 3070,
+    "of": 6159,
+    "rate": 0.4985,
+    "low": 0.157,
+    "high": 0.8701
+   },
+   "activity_accuracy": {
+    "good": 779,
+    "of": 844,
+    "rate": 0.923,
+    "low": 0.8934,
+    "high": 0.9489
+   },
+   "procedure_complete": {
+    "good": 3,
+    "of": 3,
+    "rate": 1.0,
+    "low": 0.0,
+    "high": 1.0
+   },
+   "procedure_false": {
+    "good": 0,
+    "of": 29,
+    "rate": 0.0,
+    "low": 0.0,
+    "high": 0.1034
+   },
+   "order_alarm": {
+    "good": 1,
+    "of": 1,
+    "rate": 1.0,
+    "low": 0.0,
+    "high": 1.0
+   },
+   "order_false": {
+    "good": 0,
+    "of": 4,
+    "rate": 0.0,
+    "low": 0.0,
+    "high": 0.75
+   },
+   "pick_recall": {
+    "good": 7,
+    "of": 8,
+    "rate": 0.875,
+    "low": 0.625,
+    "high": 1.0
+   },
+   "move_recall": {
+    "good": 8,
+    "of": 8,
+    "rate": 1.0,
+    "low": 0.625,
+    "high": 1.0
+   },
+   "place_recall": {
+    "good": 0,
+    "of": 3,
+    "rate": 0.0,
+    "low": 0.0,
+    "high": 1.0
+   },
+   "carry_false": {
+    "good": 3,
+    "of": 60,
+    "rate": 0.05,
+    "low": 0.0,
+    "high": 0.1
+   },
+   "pick_delay_s_median": 1.35
+  },
+  "suit": {
+   "object_recall": {
+    "good": 510,
+    "of": 518,
+    "rate": 0.9846,
+    "low": 0.9703,
+    "high": 0.9937
+   },
+   "object_precision": {
+    "good": 513,
+    "of": 528,
+    "rate": 0.9716,
+    "low": 0.9517,
+    "high": 0.9844
+   },
+   "object_hidden": {
+    "good": 0,
+    "of": 754,
+    "rate": 0.0,
+    "low": 0.0,
+    "high": 0.004
+   },
+   "body_found": {
+    "good": 652,
+    "of": 652,
+    "rate": 1.0,
+    "low": 0.9954,
+    "high": 1.0
+   },
+   "wrist_seen": {
+    "good": 624,
+    "of": 1081,
+    "rate": 0.5772,
+    "low": 0.5009,
+    "high": 0.6566
+   },
+   "wrist_pck": {
+    "good": 701,
+    "of": 1081,
+    "rate": 0.6485,
+    "low": 0.4319,
+    "high": 0.8736
+   },
+   "arm_pck": {
+    "good": 1573,
+    "of": 2401,
+    "rate": 0.6551,
+    "low": 0.4284,
+    "high": 0.8646
+   },
+   "activity_accuracy": {
+    "good": 361,
+    "of": 384,
+    "rate": 0.9401,
+    "low": 0.9206,
+    "high": 0.959
+   },
+   "procedure_complete": {
+    "good": 2,
+    "of": 2,
+    "rate": 1.0,
+    "low": 0.0,
+    "high": 1.0
+   },
+   "procedure_false": {
+    "good": 0,
+    "of": 16,
+    "rate": 0.0,
+    "low": 0.0,
+    "high": 0.1875
+   },
+   "order_alarm": {
+    "good": 0,
+    "of": 0,
+    "rate": 0.0,
+    "low": 0.0,
+    "high": 1.0
+   },
+   "order_false": {
+    "good": 0,
+    "of": 2,
+    "rate": 0.0,
+    "low": 0.0,
+    "high": 1.0
+   },
+   "pick_recall": {
+    "good": 4,
+    "of": 4,
+    "rate": 1.0,
+    "low": 0.25,
+    "high": 1.0
+   },
+   "move_recall": {
+    "good": 4,
+    "of": 4,
+    "rate": 1.0,
+    "low": 0.25,
+    "high": 1.0
+   },
+   "place_recall": {
+    "good": 0,
+    "of": 1,
+    "rate": 0.0,
+    "low": 0.0,
+    "high": 1.0
+   },
+   "carry_false": {
+    "good": 0,
+    "of": 29,
+    "rate": 0.0,
+    "low": 0.0,
+    "high": 0.1034
+   },
+   "pick_delay_s_median": 1.15
+  }
+ },
+ "speed": null,
+ "takes": [
+  {
+   "take": "take_0003",
+   "tag": "shirt_r130_y0_p0",
+   "outfit": "shirt",
+   "counts": {
+    "object_recall": [
+     336,
+     355
+    ],
+    "object_precision": [
+     336,
+     428
+    ],
+    "object_hidden": [
+     14,
+     362
+    ],
+    "body_found": [
+     363,
+     363
+    ],
+    "wrist_seen": [
+     413,
+     591
+    ],
+    "wrist_pck": [
+     413,
+     591
+    ],
+    "arm_pck": [
+     1063,
+     1444
+    ],
+    "activity_accuracy": [
+     215,
+     229
+    ],
+    "procedure_complete": [
+     1,
+     1
+    ],
+    "procedure_false": [
+     0,
+     8
+    ],
+    "order_alarm": [
+     0,
+     0
+    ],
+    "order_false": [
+     0,
+     1
+    ],
+    "pick_recall": [
+     2,
+     2
+    ],
+    "move_recall": [
+     2,
+     2
+    ],
+    "place_recall": [
+     0,
+     1
+    ],
+    "carry_false": [
+     0,
+     15
+    ]
+   },
+   "carry": {
+    "take": "take_0003",
+    "tag": "shirt_r130_y0_p0",
+    "frames": 363,
+    "pose_detect_rate": 1.0,
+    "red_box": {
+     "true_pick_s": 9.9,
+     "true_place_s": 21.0,
+     "events": {
+      "pick": 12.4,
+      "move": 32.0
+     },
+     "pick_shown_s": 11.0,
+     "pick_ok": true,
+     "early_pick": false,
+     "pick_latency_s": 2.5,
+     "move_ok": true,
+     "let_go_s": 21.1,
+     "release_shown_s": 22.2,
+     "place_ok": false,
+     "early_place": false,
+     "false_place": false,
+     "put_back": null,
+     "hands_lost": false,
+     "hands_away": false,
+     "hands_never": false,
+     "hands_absent": false
+    },
+    "yellow_box": {
+     "true_pick_s": 23.0,
+     "true_place_s": 33.6,
+     "events": {
+      "pick": 24.8,
+      "move": 27.1
+     },
+     "pick_shown_s": 23.9,
+     "pick_ok": true,
+     "early_pick": false,
+     "pick_latency_s": 1.8,
+     "move_ok": true,
+     "let_go_s": 33.8,
+     "release_shown_s": null,
+     "place_ok": null,
+     "early_place": false,
+     "false_place": false,
+     "put_back": false,
+     "hands_lost": false,
+     "hands_away": false,
+     "hands_never": false,
+     "hands_absent": false
+    }
+   }
+  },
+  {
+   "take": "take_0006",
+   "tag": "shirt_r-95_y0_p0",
+   "outfit": "shirt",
+   "counts": {
+    "object_recall": [
+     178,
+     207
+    ],
+    "object_precision": [
+     178,
+     186
+    ],
+    "object_hidden": [
+     0,
+     334
+    ],
+    "body_found": [
+     342,
+     342
+    ],
+    "wrist_seen": [
+     278,
+     564
+    ],
+    "wrist_pck": [
+     125,
+     564
+    ],
+    "arm_pck": [
+     244,
+     1529
+    ],
+    "activity_accuracy": [
+     185,
+     208
+    ],
+    "procedure_complete": [
+     1,
+     1
+    ],
+    "procedure_false": [
+     0,
+     8
+    ],
+    "order_alarm": [
+     0,
+     0
+    ],
+    "order_false": [
+     0,
+     1
+    ],
+    "pick_recall": [
+     2,
+     2
+    ],
+    "move_recall": [
+     2,
+     2
+    ],
+    "place_recall": [
+     0,
+     0
+    ],
+    "carry_false": [
+     0,
+     15
+    ]
+   },
+   "carry": {
+    "take": "take_0006",
+    "tag": "shirt_r-95_y0_p0",
+    "frames": 342,
+    "pose_detect_rate": 1.0,
+    "red_box": {
+     "true_pick_s": 9.4,
+     "true_place_s": 19.4,
+     "events": {
+      "pick": 10.5,
+      "move": 10.8,
+      "place": 25.5
+     },
+     "pick_shown_s": 10.1,
+     "pick_ok": true,
+     "early_pick": false,
+     "pick_latency_s": 1.1,
+     "move_ok": true,
+     "let_go_s": 19.6,
+     "release_shown_s": 23.7,
+     "place_ok": null,
+     "early_place": false,
+     "false_place": false,
+     "put_back": null,
+     "hands_lost": false,
+     "hands_away": false,
+     "hands_never": false,
+     "hands_absent": false
+    },
+    "yellow_box": {
+     "true_pick_s": 21.4,
+     "true_place_s": 31.4,
+     "events": {
+      "pick": 22.5,
+      "move": 22.9
+     },
+     "pick_shown_s": 22.1,
+     "pick_ok": true,
+     "early_pick": false,
+     "pick_latency_s": 1.1,
+     "move_ok": true,
+     "let_go_s": 31.6,
+     "release_shown_s": null,
+     "place_ok": null,
+     "early_place": false,
+     "false_place": false,
+     "put_back": false,
+     "hands_lost": false,
+     "hands_away": false,
+     "hands_never": false,
+     "hands_absent": false
+    }
+   }
+  },
+  {
+   "take": "take_0012",
+   "tag": "shirt_r60_y0_p0",
+   "outfit": "shirt",
+   "counts": {
+    "object_recall": [
+     322,
+     325
+    ],
+    "object_precision": [
+     322,
+     426
+    ],
+    "object_hidden": [
+     58,
+     309
+    ],
+    "body_found": [
+     320,
+     320
+    ],
+    "wrist_seen": [
+     348,
+     558
+    ],
+    "wrist_pck": [
+     158,
+     558
+    ],
+    "arm_pck": [
+     260,
+     1681
+    ],
+    "activity_accuracy": [
+     167,
+     186
+    ],
+    "procedure_complete": [
+     1,
+     1
+    ],
+    "procedure_false": [
+     0,
+     8
+    ],
+    "order_alarm": [
+     0,
+     0
+    ],
+    "order_false": [
+     0,
+     1
+    ],
+    "pick_recall": [
+     1,
+     2
+    ],
+    "move_recall": [
+     2,
+     2
+    ],
+    "place_recall": [
+     0,
+     1
+    ],
+    "carry_false": [
+     2,
+     15
+    ]
+   },
+   "carry": {
+    "take": "take_0012",
+    "tag": "shirt_r60_y0_p0",
+    "frames": 320,
+    "pose_detect_rate": 1.0,
+    "red_box": {
+     "true_pick_s": 8.8,
+     "true_place_s": 18.2,
+     "events": {
+      "pick": 9.9,
+      "move": 10.1,
+      "place": 22.8
+     },
+     "pick_shown_s": 9.4,
+     "pick_ok": true,
+     "early_pick": false,
+     "pick_latency_s": 1.1,
+     "move_ok": true,
+     "let_go_s": 18.3,
+     "release_shown_s": 19.1,
+     "place_ok": false,
+     "early_place": false,
+     "false_place": false,
+     "put_back": null,
+     "hands_lost": false,
+     "hands_away": false,
+     "hands_never": false,
+     "hands_absent": false
+    },
+    "yellow_box": {
+     "true_pick_s": 20.0,
+     "true_place_s": 29.5,
+     "events": {
+      "pick": 6.0,
+      "move": 8.1
+     },
+     "pick_shown_s": 20.6,
+     "pick_ok": false,
+     "early_pick": true,
+     "pick_latency_s": -14.0,
+     "move_ok": true,
+     "let_go_s": 29.6,
+     "release_shown_s": null,
+     "place_ok": null,
+     "early_place": false,
+     "false_place": false,
+     "put_back": true,
+     "hands_lost": false,
+     "hands_away": false,
+     "hands_never": false,
+     "hands_absent": false
+    }
+   }
+  },
+  {
+   "take": "take_0016",
+   "tag": "shirt_r-20_y0_p0_order",
+   "outfit": "shirt",
+   "counts": {
+    "object_recall": [
+     314,
+     339
+    ],
+    "object_precision": [
+     314,
+     317
+    ],
+    "object_hidden": [
+     1,
+     341
+    ],
+    "body_found": [
+     355,
+     355
+    ],
+    "wrist_seen": [
+     363,
+     624
+    ],
+    "wrist_pck": [
+     622,
+     624
+    ],
+    "arm_pck": [
+     1503,
+     1505
+    ],
+    "activity_accuracy": [
+     212,
+     221
+    ],
+    "procedure_complete": [
+     0,
+     0
+    ],
+    "procedure_false": [
+     0,
+     5
+    ],
+    "order_alarm": [
+     1,
+     1
+    ],
+    "order_false": [
+     0,
+     1
+    ],
+    "pick_recall": [
+     2,
+     2
+    ],
+    "move_recall": [
+     2,
+     2
+    ],
+    "place_recall": [
+     0,
+     1
+    ],
+    "carry_false": [
+     1,
+     15
+    ]
+   },
+   "carry": {
+    "take": "take_0016",
+    "tag": "shirt_r-20_y0_p0_order",
+    "frames": 355,
+    "pose_detect_rate": 1.0,
+    "red_box": {
+     "true_pick_s": 22.1,
+     "true_place_s": 32.8,
+     "events": {
+      "pick": 23.7,
+      "move": 24.2
+     },
+     "pick_shown_s": 23.0,
+     "pick_ok": true,
+     "early_pick": false,
+     "pick_latency_s": 1.6,
+     "move_ok": true,
+     "let_go_s": 33.0,
+     "release_shown_s": null,
+     "place_ok": null,
+     "early_place": false,
+     "false_place": false,
+     "put_back": null,
+     "hands_lost": false,
+     "hands_away": false,
+     "hands_never": false,
+     "hands_absent": false
+    },
+    "yellow_box": {
+     "true_pick_s": 9.8,
+     "true_place_s": 20.0,
+     "events": {
+      "pick": 11.5,
+      "move": 18.9
+     },
+     "pick_shown_s": 10.6,
+     "pick_ok": true,
+     "early_pick": false,
+     "pick_latency_s": 1.7,
+     "move_ok": true,
+     "let_go_s": 20.2,
+     "release_shown_s": 27.1,
+     "place_ok": false,
+     "early_place": false,
+     "false_place": false,
+     "put_back": true,
+     "hands_lost": false,
+     "hands_away": false,
+     "hands_never": false,
+     "hands_absent": false
+    }
+   }
+  },
+  {
+   "take": "take_0024",
+   "tag": "suit_r-95_y0_p0",
+   "outfit": "suit",
+   "counts": {
+    "object_recall": [
+     314,
+     316
+    ],
+    "object_precision": [
+     316,
+     321
+    ],
+    "object_hidden": [
+     0,
+     302
+    ],
+    "body_found": [
+     323,
+     323
+    ],
+    "wrist_seen": [
+     276,
+     551
+    ],
+    "wrist_pck": [
+     238,
+     551
+    ],
+    "arm_pck": [
+     494,
+     1153
+    ],
+    "activity_accuracy": [
+     174,
+     189
+    ],
+    "procedure_complete": [
+     1,
+     1
+    ],
+    "procedure_false": [
+     0,
+     8
+    ],
+    "order_alarm": [
+     0,
+     0
+    ],
+    "order_false": [
+     0,
+     1
+    ],
+    "pick_recall": [
+     2,
+     2
+    ],
+    "move_recall": [
+     2,
+     2
+    ],
+    "place_recall": [
+     0,
+     1
+    ],
+    "carry_false": [
+     0,
+     15
+    ]
+   },
+   "carry": {
+    "take": "take_0024",
+    "tag": "suit_r-95_y0_p0",
+    "frames": 323,
+    "pose_detect_rate": 1.0,
+    "red_box": {
+     "true_pick_s": 8.4,
+     "true_place_s": 18.2,
+     "events": {
+      "pick": 9.6,
+      "move": 18.0
+     },
+     "pick_shown_s": 9.2,
+     "pick_ok": true,
+     "early_pick": false,
+     "pick_latency_s": 1.2,
+     "move_ok": true,
+     "let_go_s": 18.3,
+     "release_shown_s": 19.2,
+     "place_ok": false,
+     "early_place": false,
+     "false_place": false,
+     "put_back": null,
+     "hands_lost": false,
+     "hands_away": false,
+     "hands_never": false,
+     "hands_absent": false
+    },
+    "yellow_box": {
+     "true_pick_s": 20.0,
+     "true_place_s": 29.7,
+     "events": {
+      "pick": 21.3,
+      "move": 21.9
+     },
+     "pick_shown_s": 20.8,
+     "pick_ok": true,
+     "early_pick": false,
+     "pick_latency_s": 1.3,
+     "move_ok": true,
+     "let_go_s": 29.8,
+     "release_shown_s": null,
+     "place_ok": null,
+     "early_place": false,
+     "false_place": false,
+     "put_back": false,
+     "hands_lost": false,
+     "hands_away": false,
+     "hands_never": false,
+     "hands_absent": false
+    }
+   }
+  },
+  {
+   "take": "take_0029",
+   "tag": "suit_r0_y0_p-35",
+   "outfit": "suit",
+   "counts": {
+    "object_recall": [
+     196,
+     202
+    ],
+    "object_precision": [
+     197,
+     207
+    ],
+    "object_hidden": [
+     0,
+     452
+    ],
+    "body_found": [
+     329,
+     329
+    ],
+    "wrist_seen": [
+     348,
+     530
+    ],
+    "wrist_pck": [
+     463,
+     530
+    ],
+    "arm_pck": [
+     1079,
+     1248
+    ],
+    "activity_accuracy": [
+     187,
+     195
+    ],
+    "procedure_complete": [
+     1,
+     1
+    ],
+    "procedure_false": [
+     0,
+     8
+    ],
+    "order_alarm": [
+     0,
+     0
+    ],
+    "order_false": [
+     0,
+     1
+    ],
+    "pick_recall": [
+     2,
+     2
+    ],
+    "move_recall": [
+     2,
+     2
+    ],
+    "place_recall": [
+     0,
+     0
+    ],
+    "carry_false": [
+     0,
+     14
+    ]
+   },
+   "carry": {
+    "take": "take_0029",
+    "tag": "suit_r0_y0_p-35",
+    "frames": 329,
+    "pose_detect_rate": 1.0,
+    "red_box": {
+     "true_pick_s": 9.1,
+     "true_place_s": 18.9,
+     "events": {
+      "pick": 10.2,
+      "move": 10.6
+     },
+     "pick_shown_s": 9.9,
+     "pick_ok": true,
+     "early_pick": false,
+     "pick_latency_s": 1.1,
+     "move_ok": true,
+     "let_go_s": 19.1,
+     "release_shown_s": 24.4,
+     "place_ok": null,
+     "early_place": false,
+     "false_place": false,
+     "put_back": null,
+     "hands_lost": false,
+     "hands_away": false,
+     "hands_never": false,
+     "hands_absent": false
+    },
+    "yellow_box": {
+     "true_pick_s": 20.8,
+     "true_place_s": 30.2,
+     "events": {
+      "pick": 21.9,
+      "move": 22.2
+     },
+     "pick_shown_s": 21.5,
+     "pick_ok": true,
+     "early_pick": false,
+     "pick_latency_s": 1.1,
+     "move_ok": true,
+     "let_go_s": 30.4,
+     "release_shown_s": null,
+     "place_ok": null,
+     "early_place": false,
+     "false_place": false,
+     "put_back": null,
+     "hands_lost": false,
+     "hands_away": false,
+     "hands_never": false,
+     "hands_absent": false
+    }
+   }
+  }
+ ]
+}
