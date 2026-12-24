@@ -243,73 +243,46 @@ def run_blender_digital_twin(render: bool = False):
     return result
 
 
-def print_status():
-    """Print current system status: models, data, etc."""
-    print("\n" + "="*60)
-    print("ISRO HAR — System Status")
-    print("="*60)
-
-    checks = {
-        "CNN model (.pt)":   Path("models/activity_cnn.pt"),
-        "CNN model (.onnx)": Path("models/activity_cnn.onnx"),
-        "LSTM model":        Path("models/lstm_classifier.pt"),
-        "Annotated data":    Path("dataset/annotated"),
-        "Skeleton sequences":Path("dataset/skeleton_sequences/X_sequences.npy"),
-        "Synthetic videos":  Path("dataset/synthetic_gemini/videos"),
-        "Logs":              Path("logs"),
-    }
-
-    for name, path in checks.items():
-        exists = "✅" if path.exists() else "❌"
-        print(f"  {exists}  {name:<30}  {path}")
-
-    print("\nHardware:")
-    try:
-        import torch
-        cuda = torch.cuda.is_available()
-        print(f"  {'✅' if cuda else '❌'}  CUDA (RTX 3050)    {'Available' if cuda else 'Not found'}")
-        if cuda:
-            print(f"     └─ {torch.cuda.get_device_name(0)} | {torch.cuda.get_device_properties(0).total_memory // 1024**3}GB")
-    except ImportError:
-        print("  ❌  PyTorch not installed")
-
-    # Report the pose backend, not just "is mediapipe importable". Importable
-    # is no longer sufficient information: MediaPipe 1.0 removed the
-    # `mp.solutions` API this project used to call, so a perfectly healthy
-    # `import mediapipe` can still leave the pipeline with no pose estimator.
-    # The Tasks API additionally needs a .task bundle on disk.
-    try:
-        from pipeline.pose_backend import describe as describe_pose_backend
-        info = describe_pose_backend()
-        ok = "✅" if info["usable"] else "❌"
-        print(f"  {ok}  MediaPipe        {info['mediapipe_version']} "
-              f"(tasks={info['tasks_api']}, solutions={info['solutions_api']})")
-        if info["model_bundles"]:
-            for name in sorted(info["model_bundles"]):
-                print(f"     └─ pose bundle: {name}")
-        elif info["tasks_api"]:
-            print("     └─ ❌ no .task bundle — run: python tools/fetch_pose_model.py")
-    except ImportError:
-        print("  ❌  MediaPipe not installed")
-
+def print_status() -> bool:
+    """Check what a run needs on this machine. True when nothing required is missing."""
     import shutil
-    ffmpeg_path = shutil.which("ffmpeg")
-    print(f"  {'✅' if ffmpeg_path else '❌'}  ffmpeg (video stream) {ffmpeg_path or 'not found on PATH'}")
+    from config.experiment_config import LSTM_PATH
+    from gui.monitor import MESH
+    from pipeline import body3d, yolo_detector, yolo_pose
+    from pipeline.pose_backend import describe as describe_pose_backend
 
-    try:
-        import PyQt6  # noqa: F401
-        print("  ✅  PyQt6 (GUI dashboard)")
-    except ImportError:
-        print("  ❌  PyQt6 not installed — falls back to cv2 debug preview")
+    print("\nModels")
+    ready = True
+    for name, path in (("Step model", LSTM_PATH), ("Box finder", yolo_detector.DEFAULT_WEIGHTS),
+                       ("Skeleton for the 3D body", yolo_pose.WEIGHTS),
+                       ("Depth for the 3D body", body3d.WEIGHTS), ("3D body", MESH)):
+        problem = model_problem(Path(path))
+        ready &= not problem
+        print(f"  {'❌' if problem else '✅'}  {name:<26}{Path(path).name}{f'  {problem}' if problem else ''}")
 
-    from config.experiment_config import (
-        ENABLE_STREAMING, CNN_ENSEMBLE_ENABLED, RACK_FRAME_NORMALIZE,
-    )
-    print("\nOptional features (config defaults, all off until explicitly enabled):")
-    print(f"  streaming={ENABLE_STREAMING}  cnn_ensemble={CNN_ENSEMBLE_ENABLED}  "
-         f"rack_frame_normalize={RACK_FRAME_NORMALIZE}")
+    pose = describe_pose_backend()
+    ready &= pose["usable"]
+    fix = "" if pose["usable"] else "  no model file, run: python tools/fetch_pose_model.py"
+    print(f"  {'✅' if pose['usable'] else '❌'}  {'Body landmarks':<26}MediaPipe {pose['mediapipe_version']}{fix}")
 
-    print()
+    print("\nThis machine")
+    import torch
+    device = (torch.cuda.get_device_name(0) if torch.cuda.is_available()
+              else "Apple GPU" if torch.backends.mps.is_available() else "processor only, slower")
+    print(f"  ✅  {'3D body computed on':<26}{device}")
+    ffmpeg = shutil.which("ffmpeg")
+    print(f"  {'✅' if ffmpeg else '➖'}  {'ffmpeg':<26}{ffmpeg or 'not installed, only the video stream needs it'}")
+
+    print("\nReady." if ready else "\nNot ready: see the lines marked ❌.")
+    return ready
+
+
+def model_problem(path: Path) -> str:
+    """Why this model file cannot be used, or an empty string."""
+    if not path.is_file():
+        return "missing"
+    with path.open("rb") as f:      # a download without Git LFS leaves a short text file here
+        return "not downloaded, run: git lfs pull" if f.read(24) == b"version https://git-lfs." else ""
 
 
 if __name__ == "__main__":
@@ -398,7 +371,7 @@ Modes:
         parser.error("--project selects a live project. Train it with train/train_lstm.py --project.")
 
     if args.mode == "status":
-        print_status()
+        sys.exit(0 if print_status() else 1)
 
     elif args.mode == "pipeline":
         project = None

@@ -42,7 +42,7 @@ The camera picture stays as it is, with thin skeleton lines over it. Beside it s
 |---|---|
 | <img src="sih-har-isro/docs/readme/new-experiment.png" alt="Experiment editor: one action per step, with a note whether the camera or the crew confirms it"> | <img src="sih-har-isro/docs/readme/past-runs.png" alt="List of past runs with steps, holds, length and outcome, and the events of the selected run"> |
 
-Videos: [a step left out and corrected](sih-har-isro/docs/videos/step_left_out_and_corrected.mp4) · [a complete run in a spacesuit](sih-har-isro/docs/videos/complete_run_spacesuit.mp4) · [NASA crew without a payload](sih-har-isro/docs/videos/nasa_crew_without_payload.mp4) · [the AI-made clip](sih-har-isro/docs/videos/ai_made_spacesuit_clip.mp4)
+Videos to download: [a step left out and corrected](sih-har-isro/docs/videos/step_left_out_and_corrected.mp4?raw=true) · [a complete run in a spacesuit](sih-har-isro/docs/videos/complete_run_spacesuit.mp4?raw=true) · [NASA crew without a payload](sih-har-isro/docs/videos/nasa_crew_without_payload.mp4?raw=true) · [the AI-made clip](sih-har-isro/docs/videos/ai_made_spacesuit_clip.mp4?raw=true)
 
 ## How it works
 
@@ -124,7 +124,7 @@ python main.py --video samples/step_3_left_out_then_corrected.mp4
 | Watch a complete run | `python main.py --video samples/complete_run_spacesuit.mp4` |
 | Let others in the network watch | `python main.py --camera 0 --share` |
 | Send the video to an IP address | on the Settings page, or `--stream --stream-host <address>` |
-| Check that all models load | `python main.py --mode status` |
+| Check that everything is there | `python main.py --mode status` |
 | Run the tests | `python -m pytest` |
 
 The stream needs [ffmpeg](https://ffmpeg.org). [Everything the console can do](sih-har-isro/docs/monitor.md)
@@ -164,7 +164,7 @@ sih-har-isro/
 ├── samples/       three videos to try it with
 ├── blender/       the digital twin that makes the training data
 ├── train/ tools/  training and measuring
-├── tests/         265 tests
+├── tests/         266 tests
 └── docs/          how it works and how well
 ```
 

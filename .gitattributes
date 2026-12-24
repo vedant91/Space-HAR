@@ -8,6 +8,7 @@
 *.pt filter=lfs diff=lfs merge=lfs -text
 *.pth filter=lfs diff=lfs merge=lfs -text
 *.task filter=lfs diff=lfs merge=lfs -text
-# Short videos to watch on GitHub: ordinary files, so they do not use up the Git LFS allowance
+# Short videos: ordinary files, so they come with every download and do not use up the Git LFS allowance
 sih-har-isro/docs/videos/*.mp4 -filter -diff -merge -text
 sih-har-isro/samples/*.mp4 -filter -diff -merge -text
+sih-har-isro/examples/*.mp4 -filter -diff -merge -text
