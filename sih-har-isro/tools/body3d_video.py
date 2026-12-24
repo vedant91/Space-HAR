@@ -1,6 +1,6 @@
 """
-Turn any video into a 3D body video: every person as a posed 3D mesh laid over
-the footage, and the same bodies in a 3D room seen from the side.
+Turn any video into a 3D body video: the skeleton of every person over the
+footage, and beside it their posed 3D bodies in a room seen from the side.
 
     python tools/body3d_video.py clip.mp4 out.mp4
     python tools/body3d_video.py clip.mp4 out.mp4 --start 30 --seconds 20
@@ -65,7 +65,6 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("video")
     ap.add_argument("out", type=Path)
-    ap.add_argument("--outfit", choices=["auto", "crew", "suit"], default="auto")
     ap.add_argument("--start", type=float, default=0, help="seconds")
     ap.add_argument("--seconds", type=float, default=0, help="0 = to the end")
     a = ap.parse_args()
@@ -75,7 +74,7 @@ def main():
     fps = cap.get(cv2.CAP_PROP_FPS) or 24.0
     for _ in range(int(a.start * fps)):
         cap.grab()
-    view = BodyView(a.outfit)
+    view = BodyView()
     writer = Mp4(a.out, fps, (VIDEO[0] + ROOM, VIDEO[1]))
     i, with_body, busy = 0, 0, []
     while not a.seconds or i < a.seconds * fps:
@@ -89,15 +88,13 @@ def main():
         out[:, VIDEO[0]:] = BG
         left, room = out[:, :VIDEO[0]], out[44:-34, VIDEO[0] + 8:-8]
         left[:] = frame
-        painting = view.paint(left)
+        view.draw(left)
         view.scene(room, VIDEO, yaw=-35 + 25 * math.sin(2 * math.pi * t / 9))
-        painting.result()
         busy.append(time.perf_counter() - start)
         n = len(view.shown())
         with_body += n > 0
         _text(out, "LIVE 3D BODY", (VIDEO[0] + 16, 30), .62, INK, 2)
-        _text(out, "nobody in view" if not n else f"{n} {'person' if n == 1 else 'people'}: "
-              + ", ".join(p.outfit for p in view.shown()), (VIDEO[0] + 190, 29), .5, MUTED)
+        _text(out, "nobody in view" if not n else f"{n} {'person' if n == 1 else 'people'}", (VIDEO[0] + 190, 29), .5, MUTED)
         _text(out, "Depth is estimated from one camera. Darker limbs are out of view and guessed.", (VIDEO[0] + 16, VIDEO[1] - 12), .4, MUTED)
         writer.write(out)
         i += 1

@@ -1,6 +1,6 @@
 """
 People and their joints in one pass of our YOLO26. On a Mac, Apple Vision adds
-fingers and the outline of people.
+fingers.
 
 models/yolo26s_crew_pose.pt is Ultralytics' yolo26s-pose.pt, trained further for
 spacesuits and for bodies at any angle (train/train_yolo_pose.py).
@@ -26,8 +26,7 @@ class YoloPose(vision_pose.Eyes):
         self.device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
         self.model = YOLO(str(weights))
         if vision_pose.AVAILABLE:
-            apple = vision_pose.VisionPose()
-            self.hand, self.mask = apple.hand, apple.mask
+            self.hand = vision_pose.VisionPose().hand
         self._detect(np.zeros((720, 1280, 3), np.uint8))   # the first call takes far longer than the rest
 
     def _detect(self, bgr):

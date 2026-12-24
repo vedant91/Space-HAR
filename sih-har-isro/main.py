@@ -61,15 +61,17 @@ def run_pipeline(source, headless: bool = False,
     from config.experiment_config import VOICE_ENABLED
 
     if not headless and gui == "web":
-        if enable_voice is None and project is None:
-            enable_voice = VOICE_ENABLED
-        run_web(source, project, share, port, dict(
-            enable_voice=enable_voice, project=project, lstm_path=activity_checkpoint, enable_streaming=enable_streaming,
-            stream_host=stream_host, stream_port=stream_port, enable_cnn_ensemble=enable_cnn_ensemble, viz_3d=viz_3d,
-            detector_weights=detector_weights, every_frame=every_frame), dict(start_step=start_step, pose_track=pose_track))
+        run_web(source, project, share, port,
+                given=dict(voice=enable_voice, streaming=enable_streaming, stream_host=stream_host, stream_port=stream_port,
+                           camera=None if isinstance(source, str) else source),
+                options=dict(viz_3d=viz_3d, every_frame=every_frame, detector_weights=detector_weights),
+                built_in=dict(lstm_path=activity_checkpoint, enable_cnn_ensemble=enable_cnn_ensemble),
+                first_only=dict(start_step=start_step, pose_track=pose_track))
         return
 
     from pipeline.har_pipeline import HARPipeline
+    if source is None:
+        source = 0
 
     # Qt (if installed) must own the main thread's event loop — decide up
     # front whether a real dashboard is available, since that determines
@@ -105,32 +107,37 @@ def run_pipeline(source, headless: bool = False,
     # calling launch_qt_dashboard directly here left gui/dashboard.py orphaned).
     from gui.dashboard import launch_dashboard
     launch_dashboard(gui_queue, on_close=pipeline.stop,
-                     enable_streaming=pipeline.enable_streaming,
-                     stream_host=pipeline.stream_host, stream_port=pipeline.stream_port,
+                     **(dict(enable_streaming=True, stream_host=pipeline.outputs[1][0], stream_port=pipeline.outputs[1][1])
+                        if pipeline.outputs[1] else {}),
                      on_confirm=pipeline.manual_requests.put,
                      steps=pipeline.state_machine.steps, project_name=project.name if project else None)
     pipeline_thread.join()
 
 
-def run_web(source, project, share, port, options, first_only):
+def run_web(source, project, share, port, given, options, built_in, first_only):
     """The pipeline on a web page (gui/monitor.py), one run after the other until somebody stops it with Ctrl-C.
-    `first_only`: options that belong to the first video."""
+    `given`: settings from the command line. `built_in`: options for the built-in experiment, whose place a project's
+    own model takes. `first_only`: options that belong to the first video."""
     import webbrowser
     from config.experiment_config import EXPERIMENT_STEPS
+    from gui.console import BUILT_IN, Console
     from gui.monitor import Monitor
 
-    monitor = Monitor(port, share)
+    monitor = Monitor(port, share, Console(given), project)
     print(f"\nMonitor: {monitor.url}" + (f"\nOthers in this network: {monitor.network_url()}" if share else "")
           + "\nClosing the page does not stop the monitoring. Ctrl-C does.\n", flush=True)
     webbrowser.open(monitor.url)
-    pipeline, camera = None, source if isinstance(source, int) else 0
+    pipeline = None
+    if source is None:
+        source = monitor.console.settings()["camera"]
     try:
         while source is not None:
             steps = project.steps if project else EXPERIMENT_STEPS
-            monitor.begin(project.name if project else "Red and yellow box sorting", steps, None if isinstance(source, int) else Path(source).name)
+            monitor.begin(project.name if project else BUILT_IN, steps, None if isinstance(source, int) else Path(source).name)
             try:
                 from pipeline.har_pipeline import HARPipeline    # takes seconds: the page is up before it
-                pipeline = HARPipeline(source=source, monitor=monitor, **options, **first_only)
+                pipeline = HARPipeline(source=source, monitor=monitor, project=project, **options, **first_only,
+                                       **({} if project else built_in))
                 monitor.attach(pipeline)
                 pipeline.run()
                 monitor.show(phase="ended")
@@ -141,8 +148,11 @@ def run_web(source, project, share, port, options, first_only):
             if pipeline is not None:
                 pipeline.close()
             pipeline, order = None, monitor.next_source()
+            if order != "again" or project is not monitor.project:
+                first_only = {}
+            project = monitor.project
             if order != "again":
-                source, first_only = camera if order == "camera" else order, {}
+                source = monitor.console.settings()["camera"] if order == "camera" else order
     except KeyboardInterrupt:
         print("Stopped.")
     finally:
@@ -320,7 +330,7 @@ Modes:
     )
     parser.add_argument("--mode", choices=["pipeline", "train", "datagen", "tuner", "status", "e2e", "sim", "sim3d"],
                         default="pipeline")
-    parser.add_argument("--camera",   type=int,  default=0)
+    parser.add_argument("--camera",   type=int,  help="Number of the camera (default: the one set on the page, else 0)")
     parser.add_argument("--activity-checkpoint", help="Preview a BAS activity classifier checkpoint for this run")
     parser.add_argument("--pose-track", type=Path, help="Calibrated multiview NPZ for the reference video")
     parser.add_argument("--start-step", type=int, help="First expected step ID for a partial video recording")
@@ -437,7 +447,7 @@ Modes:
         run_data_generation(use_mock=args.mock)
 
     elif args.mode == "tuner":
-        run_hsv_tuner(args.camera)
+        run_hsv_tuner(args.camera or 0)
 
     elif args.mode == "e2e":
         from end_to_end_loop import run_loop

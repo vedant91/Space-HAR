@@ -6,10 +6,11 @@ The monitor as a web page: a small server on this machine and what it sends.
 
 The page (gui/web) is drawn by the graphics card of whoever looks at it. It gets two kinds of messages through one
 endless response, /live: every video frame as a JPEG, and after each analysed frame one JSON object with the
-procedure, the boxes and the bones of the bodies. Nothing is loaded from the internet.
+procedure, the boxes and the bones of the bodies. Nothing is loaded from the internet. What an operator sets up on
+the page is kept by gui/console.py.
 
 Only this machine can open it. With share=True everyone in the network can watch; a browser on another machine
-still cannot confirm steps, open videos or stop the run.
+still cannot set anything, start or stop a run, or read past ones.
 """
 from __future__ import annotations
 
@@ -28,28 +29,31 @@ import socket
 import struct
 import tempfile
 import threading
-import time
 from urllib.parse import parse_qs, urlsplit
 
 import cv2
 import numpy as np
+
+from config.experiment_config import STEP_CONFIDENCE_THRESHOLD
+from config.procedure import ACTIONS
+from gui.console import Console
 
 logger = logging.getLogger(__name__)
 
 WEB = Path(__file__).with_name("web")
 MESH = Path(__file__).resolve().parents[1] / "models" / "body_mesh_fine.npz"        # tools/build_body_mesh.py
 PAGES = {"/": ("index.html", "text/html"), "/monitor.css": ("monitor.css", "text/css"),
-         "/monitor.js": ("monitor.js", "text/javascript"), "/space.js": ("space.js", "text/javascript")}
+         **{f"/{name}": (name, "text/javascript") for name in ("monitor.js", "scene.js", "timeline.js", "setup.js", "ui.js")}}
 FRAME, STATE = 1, 2
 LOCAL = ("127.0.0.1", "localhost")
 
 
-def mesh_bytes(outfit):
-    """Header (vertices, triangles, bones per vertex) and the arrays of one outfit, each padded to four bytes."""
+def mesh_bytes():
+    """Header (vertices, triangles, bones per vertex) and the arrays of the body, each padded to four bytes."""
     from pipeline.body3d import BodyMesh
-    m = BodyMesh(outfit, MESH)
+    m = BodyMesh(path=MESH)
     parts = [np.array([len(m.v), len(m.faces), m.bone_ix.shape[1]], "<u4"), m.v.astype("<f4"), m.n.astype("<f4"), m.bone_w.astype("<f4"),
-             m.faces.astype("<u4"), m.bone_ix.astype("u1"), m.color.astype("u1")]
+             m.faces.astype("<u4"), m.bone_ix.astype("u1")]
     return b"".join(p.tobytes() + b"\0" * (-p.nbytes % 4) for p in parts)
 
 
@@ -70,11 +74,13 @@ class Viewer:
 
 
 class Monitor:
-    def __init__(self, port=8321, share=False, quality=82):
-        self.quality, self.share = quality, share
-        self._viewers, self._lock, self._last_frame, self._first = [], threading.Lock(), None, None
-        self._state, self._events, self._numbers = {"phase": "loading"}, deque(maxlen=40), count(1)
-        self._orders, self._pipeline, self._files, self._meshes = queue.Queue(), None, tempfile.TemporaryDirectory(prefix="monitor-"), {}
+    def __init__(self, port=8321, share=False, console=None, project=None, quality=82):
+        """project: the experiment of the next run, None for the built-in one. The page may choose another."""
+        self.quality, self.share, self.console, self.project = quality, share, console or Console(), project
+        self._viewers, self._lock, self._last_frame = [], threading.RLock(), None
+        self._state, self._events, self._numbers = {"phase": "loading"}, deque(maxlen=60), count(1)
+        self._first, self._clock, self._readings, self._done = None, 0.0, deque(maxlen=300), {}
+        self._orders, self._pipeline, self._files, self._mesh = queue.Queue(), None, tempfile.TemporaryDirectory(prefix="monitor-"), None
         handler = type("Handler", (Handler,), {"monitor": self})
         for attempt in range(20):                         # another monitor may hold the port
             try:
@@ -109,27 +115,50 @@ class Monitor:
         """One video frame, at its capture time in seconds."""
         if self._first is None:
             self._first = t
+        self._clock = t - self._first                     # since the run began; a camera's clock starts anywhere
         ok, jpeg = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, self.quality])
         if ok:
             self._last_frame = self._send(FRAME, struct.pack("<d", t) + jpeg.tobytes())
 
     def show(self, **state):
         """Replace these parts of the picture the pages have, and send all of it. t: time of the frame it is about."""
-        if "t" in state and self._first is not None:
-            state["clock"] = state["t"] - self._first     # since the run began; a camera's clock starts anywhere
-        self._state = {**self._state, **state, "events": list(self._events)}
-        self._send(STATE, self._state_bytes())
+        with self._lock:
+            if "t" in state and self._first is not None:
+                state["clock"] = state["t"] - self._first
+                if state.get("reading") and state.get("status"):
+                    self._follow(state["clock"], state["reading"], state["status"])
+            self._state = {**self._state, **state, "events": list(self._events), "readings": list(self._readings), "done": self._done}
+            self._send(STATE, self._state_bytes())
+
+    def _follow(self, clock, reading, status):
+        """What the camera was sure to see, for the timeline: spans [from, to, step, whether that step was due]."""
+        order = {s["id"]: i for i, s in enumerate(status["steps"])}
+        if reading["step"] not in order or reading["sure"] < STEP_CONFIDENCE_THRESHOLD:
+            return
+        now = sum(s["status"] == "COMPLETED" for s in status["steps"])
+        # The end of the step before and the beginning of the next one belong to the plan, unless that is on hold.
+        fits = order[reading["step"]] in ((now - 1, now) if status["recovery"]["active"] else (now - 1, now, now + 1))
+        last = self._readings[-1] if self._readings else None
+        if last and last[2:] == [reading["step"], fits] and clock - last[1] < 1:
+            last[1] = clock
+        else:
+            self._readings.append([clock, clock, reading["step"], fits])
 
     def _state_bytes(self):
         return json.dumps(self._state, separators=(",", ":"), default=float).encode()         # default: numpy's numbers
 
     def begin(self, title, steps, source):
         """A new run is being loaded. source: name of the video, None for the camera."""
-        self._last_frame = self._first = None
-        self._events.clear()
-        self._state = {"phase": "loading", "run": next(self._numbers), "title": title, "source": source,
-                       "steps": [{"id": s["id"], "name": s["name"], "number": s.get("number", s["id"]), "status": "PENDING"} for s in steps]}
-        self.show()
+        plan = lambda s: s.get("duration_hint_sec") or ACTIONS.get(s.get("action"), {}).get("duration_hint_sec", 5)
+        with self._lock:
+            self._last_frame = self._first = None
+            self._clock, self._done = 0.0, {}
+            self._events.clear()
+            self._readings.clear()
+            self._state = {"phase": "loading", "run": next(self._numbers), "title": title, "source": source,
+                           "steps": [{"id": s["id"], "name": s["name"], "number": s.get("number", s["id"]), "status": "PENDING",
+                                      "plan": plan(s)} for s in steps]}
+            self.show()
 
     def put_nowait(self, event):
         """The pipeline's events; it treats the monitor like the queue of the Qt window."""
@@ -137,9 +166,11 @@ class Monitor:
         if kind == "status":
             self.show(status=what)
             return
-        if kind == "step_complete":
-            what = {"id": what.step_id, "seconds": what.duration_sec}
-        self._events.append({"n": next(self._numbers), "at": time.strftime("%H:%M:%S"), "kind": kind, "what": what})
+        with self._lock:
+            if kind == "step_complete":
+                what = what.step_id
+                self._done = {**self._done, what: round(self._clock, 2)}
+            self._events.append({"n": next(self._numbers), "clock": round(self._clock, 2), "kind": kind, "what": what})
 
     def put(self, event, timeout=None):
         self.put_nowait(event)
@@ -154,8 +185,10 @@ class Monitor:
     # ── from the page ────────────────────────────────────────────────────
 
     def attach(self, pipeline):
-        """The run that orders from the page go to."""
+        """The run that orders from the page go to. It takes over the settings."""
         self._pipeline = pipeline
+        if pipeline is not None:
+            pipeline.configure(**self.console.settings(self.project))
 
     def next_source(self):
         """Waits for the page to ask for another video or the camera. None: it asked to quit."""
@@ -170,17 +203,37 @@ class Monitor:
         return source
 
     def order(self, what, handler):
-        """Carry out a POST. Returns an error text, or None."""
+        """Carry out a POST. Returns an error text, or None; ValueError is an error text too."""
         path, query = what.path, parse_qs(what.query)
+        if path == "/settings":
+            self.console.change(handler.json())
+            if self._pipeline is not None:
+                self._pipeline.configure(**self.console.settings(self.project))
+            return None
+        if path == "/experiment":
+            self.console.save(handler.json())
+            return None
+        if path in ("/stop", "/repeat"):
+            if self._pipeline is None:
+                return "No experiment is running."
+            if path == "/repeat":
+                self._pipeline.repeat_instruction()
+            else:
+                self.show(stopped=True)
+                self._pipeline.stop()
+            return None
         if path == "/confirm":
             step = query.get("step", [""])[0]
             if self._pipeline is None or not step.isdecimal():
                 return "There is no step to confirm."
             self._pipeline.manual_requests.put(int(step))
             return None
+        project = self.project
+        if "experiment" in parse_qs(what.query, keep_blank_values=True):
+            project = self.console.project(query.get("experiment", [""])[0])       # "" is the built-in one
         if path == "/open":
             name = re.sub(r"[^\w.-]+", "_", query.get("name", ["video"])[0])[-80:]
-            size = int(handler.headers.get("Content-Length") or 0)
+            size = handler.size()
             if Path(name).suffix.lower() not in (".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm"):
                 return "Choose a video file: mp4, mov, m4v, avi, mkv or webm."
             if shutil.disk_usage(self._files.name).free < size + 1e9:
@@ -202,6 +255,7 @@ class Monitor:
             source = None
         else:
             return "Unknown request."
+        self.project = project
         self._orders.put(source)
         if self._pipeline is not None:
             self._pipeline.stop()
@@ -221,10 +275,15 @@ class Monitor:
         with self._lock:
             self._viewers.remove(viewer)
 
-    def mesh(self, outfit):
-        if outfit not in self._meshes:
-            self._meshes[outfit] = mesh_bytes(outfit)
-        return self._meshes[outfit]
+    def mesh(self):
+        if self._mesh is None:
+            self._mesh = mesh_bytes()
+        return self._mesh
+
+    def setup(self):
+        """Everything the page's other tabs start from."""
+        return {"settings": self.console.settings(self.project), "experiments": self.console.experiments(),
+                "machine": {**self.console.machine(), "share": self.network_url()}}
 
 
 class Server(ThreadingHTTPServer):
@@ -257,6 +316,30 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return False
 
+    def size(self):
+        text = self.headers.get("Content-Length") or ""
+        if not text.isdecimal():
+            raise ValueError("The request does not say how long it is.")
+        return int(text)
+
+    def json(self):
+        if self.size() > 1 << 16:
+            raise ValueError("The request is too long.")
+        return json.loads(self.rfile.read(self.size()))
+
+    def _json(self, data):
+        self._answer(json.dumps(data).encode(), "application/json")
+
+    def _file(self, path):
+        with path.open("rb") as f:
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(path.stat().st_size))
+            self.send_header("Content-Disposition", f'attachment; filename="{path.name}"')
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            shutil.copyfileobj(f, self.wfile)
+
     def _answer(self, body, kind, status=HTTPStatus.OK):
         self.send_response(status)
         self.send_header("Content-Type", kind)
@@ -268,18 +351,32 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        path = urlsplit(self.path).path
+        path, query = urlsplit(self.path).path, parse_qs(urlsplit(self.path).query)
         if not self._may_watch():
             self._answer(b"This monitor is not shared, or not under this name.", "text/plain", HTTPStatus.FORBIDDEN)
         elif path in PAGES:
             name, kind = PAGES[path]
             self._answer((WEB / name).read_bytes(), kind + "; charset=utf-8")
-        elif path in ("/mesh/crew", "/mesh/suit"):
-            self._answer(self.monitor.mesh(path[6:]), "application/octet-stream")
+        elif path == "/mesh":
+            self._answer(self.monitor.mesh(), "application/octet-stream")
         elif path == "/me":
-            self._answer(json.dumps({"operator": self._own_machine(), "share": self.monitor.network_url()}).encode(), "application/json")
+            self._json({"operator": self._own_machine()})
         elif path == "/live":
             self._live()
+        elif not self._own_machine():                     # those who watch need no more
+            self._answer(b"Only the machine that runs the monitor can see this.", "text/plain", HTTPStatus.FORBIDDEN)
+        elif path == "/setup":
+            self._json(self.monitor.setup())
+        elif path == "/runs":
+            self._json(self.monitor.console.runs())
+        elif path == "/draft":
+            try:
+                steps = self.monitor.console.draft("draft", query.get("step", []))["steps"]
+                self._json([s["action"] == "manual" for s in steps])
+            except ValueError as exc:
+                self._answer(str(exc).encode(), "text/plain; charset=utf-8", HTTPStatus.BAD_REQUEST)
+        elif path in ("/log", "/recording") and (file := self.monitor.console.download(path[1:], query.get("name", [""])[0])):
+            self._file(file)
         else:
             self._answer(b"Not found.", "text/plain", HTTPStatus.NOT_FOUND)
 
@@ -303,6 +400,14 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             self._answer(b"Only the machine that runs the monitor can do this.", "text/plain", HTTPStatus.FORBIDDEN)
             return
-        error = self.monitor.order(what, self)
+        try:
+            error = self.monitor.order(what, self)
+        except json.JSONDecodeError:
+            error = "The request could not be read."
+        except ValueError as exc:
+            error = str(exc)
+        except OSError as exc:
+            logger.exception("%s failed.", what.path)
+            error = f"This could not be saved: {exc.strerror or exc}."
         self.close_connection = True
         self._answer((error or "").encode(), "text/plain; charset=utf-8", HTTPStatus.BAD_REQUEST if error else HTTPStatus.OK)

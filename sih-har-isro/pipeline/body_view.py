@@ -3,7 +3,7 @@ Everyone in the frame as a live 3D body: find, follow, lift, draw.
 
     view = BodyView()
     view.update(frame_bgr, t)              # t: capture time in seconds
-    view.draw(frame_bgr)                   # bodies and skeletons over the video
+    view.draw(frame_bgr)                   # skeletons over the video
     view.scene(canvas, (w, h))             # the same bodies from another angle
 
 feed() and finish() do the work of update() in the background. The search keeps its own state and hands
@@ -13,7 +13,6 @@ Display only. Nothing here reaches the step classifier.
 """
 from __future__ import annotations
 
-from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from itertools import count
@@ -24,8 +23,7 @@ import cv2
 import numpy as np
 
 from pipeline import vision_pose
-from pipeline.body3d import (L_EL, L_HIP, L_KN, L_SH, L_TOE, L_WR, NJ, R_EL, R_HIP, R_SH, R_WR, BodyMesh, Lifter, body_unit, firm, mesh,
-                             render_mesh)
+from pipeline.body3d import (L_EL, L_HIP, L_KN, L_SH, L_TOE, L_WR, NJ, R_EL, R_HIP, R_SH, R_WR, BodyMesh, Lifter, body_unit, firm, mesh)
 from pipeline.pose_viz import C_LEFT, C_MID, C_RIGHT, Camera3D, OneEuro, render_scene_3d
 
 logger = logging.getLogger(__name__)
@@ -38,7 +36,6 @@ STALE_S = 1.0                    # bodies of a search that took longer than this
 CUT = 25                         # mean change of a thumbnail (0-255) that means another shot; motion stays below
 FOCAL = 1.1                      # assumed focal length in frame widths (places people in the 3D scene)
 MAX_PEOPLE = 4
-OPACITY = 0.75                   # of the bodies over the video
 
 LINKS = ((5, 6), (5, 11), (6, 12), (11, 12), (5, 7), (7, 9), (6, 8), (8, 10), (11, 13), (13, 15), (12, 14), (14, 16))
 FINGERS = tuple((a, b) for f in range(5) for a, b in zip((0, 4 * f + 1, 4 * f + 2, 4 * f + 3), range(4 * f + 1, 4 * f + 5)))
@@ -80,7 +77,6 @@ class Shown:
     visible: np.ndarray                                   # 17 flags: seen, not guessed
     unit: float                                           # pixels per metre
     hands: tuple                                          # left and right, 21x3 or None
-    outfit: str
     vertices: np.ndarray
     normals: np.ndarray
     solid: np.ndarray                                     # per vertex 0..1: hangs on joints that were seen
@@ -108,7 +104,6 @@ class Person:
         self.sure, self.sure_at = 0, None                 # how often and when last two witnesses agreed on them
         self.joints = None                                # 19x3
         self.hands, self.hand_at = [None, None], [-1e9, -1e9]
-        self.outfit_votes = deque(maxlen=25)
         self.unit = None                                  # pixels per metre
 
     def observe(self, p, t):
@@ -144,12 +139,9 @@ class Person:
         unit = body_unit(smooth)
         self.joints, self.unit = smooth, unit if self.unit is None else .9 * self.unit + .1 * unit
 
-    def outfit(self):
-        return "suit" if sum(self.outfit_votes) > 0 else "crew"
-
     def show(self, t):
         """Pose the mesh and freeze the result."""
-        m, visible, turn = mesh(self.outfit()), self.visible(t), []
+        m, visible, turn = mesh(), self.visible(t), []
         for k, (e, w) in enumerate(((L_EL, L_WR), (R_EL, R_WR))):
             h = self.hands[k]
             knuckles = None if h is None else h[[5, 9, 13, 17]][h[[5, 9, 13, 17], 2] > .15, :2]
@@ -158,15 +150,12 @@ class Person:
                 continue
             flat, arm = knuckles.mean(0) - self.joints[w, :2], self.joints[w] - self.joints[e]
             turn.append(np.r_[flat, arm[2] / max(np.linalg.norm(arm[:2]), 1e-6) * np.linalg.norm(flat)])
-        return Shown(t, self.joints, visible, self.unit, tuple(self.hands), self.outfit(), *m.pose(self.joints, turn), m.seen(visible), m,
-                     self.id, turn)
+        return Shown(t, self.joints, visible, self.unit, tuple(self.hands), *m.pose(self.joints, turn), m.seen(visible), m, self.id, turn)
 
 
 class BodyView:
-    def __init__(self, outfit: str = "auto", eyes=None):
+    def __init__(self, eyes=None):
         """eyes: a vision_pose.Eyes. By default our YOLO26, or Apple Vision alone where its weights do not load."""
-        if outfit not in ("auto", "crew", "suit"):
-            raise ValueError(f"unknown outfit {outfit!r}")
         if eyes is None:
             try:
                 from pipeline.yolo_pose import YoloPose
@@ -176,8 +165,8 @@ class BodyView:
                     raise
                 logger.warning("Apple Vision finds the bodies alone, our own network did not load (%s: %s).", type(exc).__name__, exc)
                 eyes = vision_pose.VisionPose()
-        self.wanted, self.eyes, self.lifter = outfit, eyes, Lifter()
-        self._pool, self._job, self._slow = ThreadPoolExecutor(2), None, False       # the search and the painting
+        self.eyes, self.lifter = eyes, Lifter()
+        self._pool, self._job, self._slow = ThreadPoolExecutor(1), None, False
         self.reset()
 
     def reset(self):
@@ -222,10 +211,6 @@ class BodyView:
     def shown(self):
         """The bodies to draw, largest first. Whoever leaves out frames sets `now`, so that old bodies go."""
         return tuple(p for p in self._shown if self.now - p.t <= STALE_S)
-
-    def paint(self, view, boxes=()):
-        """draw() in the background. Ask the returned future for its result before using the image."""
-        return self._pool.submit(self.draw, view, boxes)
 
     # ── find and follow ──────────────────────────────────────────────────
 
@@ -293,7 +278,6 @@ class BodyView:
         for person in self.people:
             person.solve(self.lifter, t)
         ready = [p for p in self.people if p.hits >= 3 and p.sure >= 2 and p.joints is not None]       # seen often enough to draw
-        self._dress(bgr, ready)
         self._hands(bgr, ready)
         if ready:                                         # next search starts with the lead body upright
             self.turn = 30 * round(lean(np.insert(ready[0].joints[:, :2], 2, 1, axis=1)) / 30)
@@ -317,63 +301,13 @@ class BodyView:
                 elif self.t - person.hand_at[k] > .15:
                     person.hands[k] = None
 
-    def _dress(self, bgr, people):
-        """Vote spacesuit or crew clothes: suit sleeves are white to grey all along, and thick."""
-        if self.wanted != "auto":
-            for p in people:
-                p.outfit_votes = deque([1 if self.wanted == "suit" else -1])
-            return
-        arms = ((L_SH, L_EL), (R_SH, R_EL), (L_EL, L_WR), (R_EL, R_WR))
-        due = [p for p in people if (len(p.outfit_votes) < 9 or self.frame % 30 == 0) and any(p.visible(self.t)[list(arm)].all() for arm in arms)]
-        if not due or (self.frame % 3 and all(p.outfit_votes for p in due)):
-            return
-        h, w = bgr.shape[:2]
-        small = cv2.cvtColor(cv2.resize(bgr, (w // 4, h // 4), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2HSV)
-        mask = self.eyes.mask(bgr)
-        if mask is not None:
-            mask = cv2.resize(mask, (mask.shape[1], round(mask.shape[1] * h / w)))          # to the shape of the frame
-            mask = cv2.distanceTransform(np.pad((mask > 127).astype(np.uint8), 1), cv2.DIST_L2, 5)[1:-1, 1:-1] * (w / mask.shape[1])
-        look = lambda img, q: img[int(np.clip(q[1] * img.shape[0] / h, 0, img.shape[0] - 1)), int(np.clip(q[0] * img.shape[1] / w, 0, img.shape[1] - 1))]
-        for p in due:
-            seen, white, radius = p.visible(self.t), [], []
-            for a, b in arms:
-                if seen[a] and seen[b]:
-                    for f in (.3, .5, .7):
-                        q = p.joints[a, :2] * (1 - f) + p.joints[b, :2] * f
-                        _, saturation, value = look(small, q)
-                        white.append(saturation < 40 and value > 60)
-                        if mask is not None:
-                            radius.append(look(mask, q) / p.unit)
-            share, thick = np.mean(white), np.median(radius) if radius else 0
-            vote = (share >= .6) * 1.0 - (share <= .35) * 1.0
-            if thick > .015:                              # below that the mask missed this person
-                vote += (thick > .09) * .5 - (thick < .05) * .5
-            p.outfit_votes.append(vote)
-
     # ── draw ─────────────────────────────────────────────────────────────
 
     def draw(self, view, boxes=()):
-        """Bodies over the video, in place. Parts nobody can see are left out. A box (x0, y0, x1, y1) the camera
-        does see is in front of the body, so only arms and hands are drawn over `boxes`."""
+        """Skeletons over the video, in place: the crew stays in full view, the body stands beside the picture. A box
+        (x0, y0, x1, y1) the camera does see is in front of the trunk, so only arms and hands are drawn over `boxes`."""
         h, w = view.shape[:2]
         boxes = [np.clip(np.rint(b).astype(int), 0, (w, h, w, h)) for b in boxes]
-        for p in reversed(self.shown()):                  # largest (nearest) last
-            clear = p.mesh.cover * np.clip(p.solid * 1.6 - .5, 0, 1)
-            for b in boxes:
-                clear[~p.mesh.holds & (p.vertices[:, :2] > b[:2]).all(1) & (p.vertices[:, :2] < b[2:]).all(1)] = 0
-            color = np.c_[p.mesh.color, OPACITY * clear]
-            image, alpha = render_mesh(p.vertices[:, :2] / 2, p.vertices[:, 2] / 2, p.normals, color, p.mesh.faces, ((w + 1) // 2, (h + 1) // 2))
-            ys, xs = np.nonzero(alpha)
-            if not len(ys):
-                continue
-            y0, y1, x0, x1 = max(ys.min() - 1, 0), ys.max() + 2, max(xs.min() - 1, 0), xs.max() + 2
-            alpha, image = alpha[y0:y1, x0:x1], cv2.convertScaleAbs(image[y0:y1, x0:x1])
-            full = cv2.dilate(image, np.ones((3, 3)))
-            cv2.copyTo(image, (alpha > 0).astype(np.uint8), full)                          # no dark fringe
-            roi = view[2 * y0:2 * y1, 2 * x0:2 * x1]
-            big = lambda img: cv2.resize(img, None, fx=2, fy=2, interpolation=cv2.INTER_LINEAR)[:roi.shape[0], :roi.shape[1]]
-            a = big(cv2.GaussianBlur(alpha, (3, 3), 0))
-            roi[:] = cv2.blendLinear(roi, big(full), 1 - a, a)
         for p in self.shown():
             self._bones(view, p, boxes)
 
@@ -434,7 +368,7 @@ class BodyView:
             M, R = p.mesh.bones(p.joints, p.turn)
             M[:, :, 3] = self._to_scene(p, M[:, :, 3], size)
             M[:, :, :3] *= flip[:, None] / p.unit
-            out.append({"id": p.id, "outfit": p.outfit, "unit": round(p.unit, 3), "bones": M.ravel().round(5).tolist(),
+            out.append({"id": p.id, "unit": round(p.unit, 3), "bones": M.ravel().round(5).tolist(),
                         "turns": (R * flip[:, None]).ravel().round(4).tolist(), "firm": firm(p.visible).tolist(),
                         "joints": self._to_scene(p, p.joints, size).round(4).tolist(), "seen": p.visible.tolist(),
                         "hands": [None if h is None else h.round(3).tolist() for h in p.hands]})

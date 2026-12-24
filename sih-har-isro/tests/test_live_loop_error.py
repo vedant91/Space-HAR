@@ -1,6 +1,7 @@
 """An error in the live loop must not cost the recording or leave a window that looks alive."""
 import queue
 import signal
+import threading
 
 import cv2
 import numpy as np
@@ -33,7 +34,55 @@ def test_a_broken_off_live_loop_keeps_the_recording_and_is_reported(error, tmp_p
     (recording,) = (tmp_path / "recordings").glob("*.mp4")
     assert cv2.VideoCapture(str(recording)).get(cv2.CAP_PROP_FRAME_COUNT) >= 8
     assert list(window.queue)[-1] == ("stopped", repr(error))
-    assert f"Monitoring stopped: {error!r}" in open(live.exp_logger.get_log_path(), encoding="utf-8").read()
+    log = open(live.exp_logger.get_log_path(), encoding="utf-8").read()
+    assert f"Monitoring stopped: {error!r}" in log and "Steps Completed: 0/8 | Outcome: INCOMPLETE" in log
+
+
+def test_recording_stream_and_voice_change_while_it_runs(tmp_path, monkeypatch, tiny_lstm_ckpt):
+    streams, spoken = [], threading.Event()
+
+    class Streamer:
+        def __init__(self, host, port, *_):
+            self.to, self.frames, self.available, self.closed = (host, port), 0, host != "10.0.0.9", threading.Event()
+            streams.append(self)
+
+        def write(self, frame):
+            self.frames += 1
+
+        def close(self):
+            self.closed.set()
+
+    monkeypatch.setattr(har_pipeline, "NetworkStreamer", Streamer)
+    monkeypatch.setattr(har_pipeline, "LOCAL_RECORDING_DIR", str(tmp_path))
+    monkeypatch.setattr(har_pipeline.VoiceAlertSystem, "_backends", lambda self: iter([("test", lambda text: spoken.set())]))
+    live = har_pipeline.HARPipeline(source=0, enable_voice=False, lstm_path=str(tiny_lstm_ckpt("model.pt", feature_layout="pose132+obj11")))
+    settings = dict(voice=False, reminder_seconds=5, recording=True, streaming=False, stream_host="", stream_port=8554)
+
+    def run(frames=3, **change):
+        settings.update(change)
+        live.configure(**settings, camera=0)
+        for i in range(frames):
+            live._store(np.full((180, 320, 3), 9, np.uint8), i / 30)
+        return live._gui_status()
+    try:
+        assert run()["recording_active"] and not streams
+        now = run(streaming=True, stream_host="192.168.1.20")
+        assert now["streaming_active"] and now["stream_target"] == "192.168.1.20:8554" and streams[0].frames == 3
+        now = run(recording=False, stream_port=9000)
+        assert not now["recording_active"] and streams[0].closed.wait(2) and streams[1].to == ("192.168.1.20", 9000)
+        now = run(stream_host="10.0.0.9")                 # cannot be opened: said, and not tried again with every frame
+        assert not now["streaming_active"] and now["stream_target"] == "10.0.0.9:9000" and len(streams) == 3
+        assert run(recording=True, streaming=False)["recording_active"] and live._gui_status()["stream_target"] is None
+        assert run()["voice"] == "off" and not spoken.is_set()
+        live.repeat_instruction()
+        assert run(voice=True)["voice"] == "on" and not spoken.is_set()                 # what was said while it was off stays unsaid
+        live.repeat_instruction()
+        assert spoken.wait(2) and live.voice.history[-1] == "Step 1: Approach the main box."
+    finally:
+        live.close()
+    first, second = sorted(tmp_path.glob("*.mp4"), key=lambda f: f.stat().st_mtime_ns)   # two parts, neither overwritten
+    count = lambda f: cv2.VideoCapture(str(f)).get(cv2.CAP_PROP_FRAME_COUNT)
+    assert [count(first), count(second)] == [6, 9]
 
 
 def test_the_window_no_longer_looks_alive_after_the_loop_stopped(monkeypatch):

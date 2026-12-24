@@ -48,6 +48,7 @@ sih-har-isro/recordings/*.mp4
 
 # ── Runtime output ───────────────────────────────────────────────────────────
 sih-har-isro/config/tuned_overrides.json
+sih-har-isro/console_settings.json
 *.crash.txt
 
 # ── OS / editor ──────────────────────────────────────────────────────────────

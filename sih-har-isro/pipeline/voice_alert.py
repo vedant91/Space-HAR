@@ -37,9 +37,22 @@ class VoiceAlertSystem:
         self.history: list[str] = []
         self.spoken = 0  # Count of submitted cues, including when playback is disabled.
         self._thread = None
-        if enabled:
-            self._thread = threading.Thread(target=self._speaker_loop, daemon=True)
-            self._thread.start()
+        self.switch(enabled)
+
+    def switch(self, enabled: bool):
+        """Turn playback on or off, also during a run. Cues are kept in the history either way."""
+        with self._condition:
+            self.enabled = enabled
+            if not enabled:
+                self._pending.clear()
+            elif not self._closed and not self.playing:
+                self._thread = threading.Thread(target=self._speaker_loop, daemon=True)
+                self._thread.start()
+
+    @property
+    def playing(self) -> bool:
+        """False too when this machine has nothing to speak with."""
+        return self.enabled and self._thread is not None and self._thread.is_alive()
 
     def _backends(self):
         player = shutil.which("ffplay")
@@ -163,8 +176,8 @@ class VoiceAlertSystem:
             message += f" {self._cue(first_step)}"
         self.speak(message, priority=True)
 
-    def alert_step_next(self, step_id: int, step_name: str):
-        self.speak(self._cue({"id": step_id, "name": step_name}), priority=True)
+    def alert_repeat(self, step: dict):
+        self.speak(self._cue(step), priority=True)
 
     def alert_step_complete(self, step_id: int, next_step: Optional[dict] = None):
         message = f"Step {step_id} confirmed."

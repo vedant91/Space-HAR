@@ -1,8 +1,8 @@
 # Live 3D body
 
-The monitor finds up to four people in the frame, turns each 2D skeleton into a posed 3D human mesh
-(crew clothes or spacesuit), lays the mesh over the video, and shows the same body large beside it
-([the monitor page](monitor.md)). It is a display: the step classifier still gets exactly the MediaPipe
+The monitor finds up to four people in the frame, draws their skeletons over the camera picture, and shows
+each of them as a posed 3D body beside it ([the monitor](monitor.md)). The body is a plain figure, whatever
+the person wears, and never covers the picture. It is a display: the step classifier still gets exactly the MediaPipe
 features it was trained on, and a test holds that.
 
 ```sh
@@ -18,14 +18,14 @@ python tools/body3d_video.py clip.mp4 out.mp4          # bodies only, no activit
 
 | Stage | File | What it does |
 |---|---|---|
-| Find | `pipeline/yolo_pose.py`, `models/yolo26s_crew_pose.pt` | One network, our further trained YOLO26, gives people and 17 joints each in one pass. When someone is weak or missing it also searches shrunk and turned copies of the frame, and the answers are fused. On a Mac, Apple Vision (`pipeline/vision_pose.py`) adds fingers and the outline of people; if our weights do not load it finds the bodies too. |
+| Find | `pipeline/yolo_pose.py`, `models/yolo26s_crew_pose.pt` | One network, our further trained YOLO26, gives people and 17 joints each in one pass. When someone is weak or missing it also searches shrunk and turned copies of the frame, and the answers are fused. On a Mac, Apple Vision (`pipeline/vision_pose.py`) adds fingers; if our weights do not load it finds the bodies too. |
 | Believe | `pipeline/body_view.py` | Solar panels, coastlines and large hands can pass for bodies. So every newcomer is looked at a second time, turned the right way up: it must be in the same place, with a head both times. Two such confirmations are needed before anybody is drawn, then a new one every second; after three seconds without one the body goes. |
-| Follow | `pipeline/body_view.py` | Keeps identities, bridges gaps of up to 0.4 s, starts afresh after a cut to another shot, steadies the joints, reads hands, votes suit or crew clothes from sleeve colour and thickness. |
+| Follow | `pipeline/body_view.py` | Keeps identities, bridges gaps of up to 0.4 s, starts afresh after a cut to another shot, steadies the joints, reads hands. |
 | Lift | `pipeline/body3d.py`, `models/body_lifter.npz` | A small network adds depth and fills in joints nobody can see. Joints that were seen keep their image position. |
 | Pose | `pipeline/body3d.py`, `models/body_mesh.npz` | Bends our own mesh along 16 bones. No SMPL or other licensed body model. |
 | Draw | `pipeline/body3d.py`, `pipeline/pose_viz.py` | Shaded triangles with a depth buffer, numpy and OpenCV only. |
 
-Parts nobody can see are left out of the overlay and darkened in the large body beside it.
+Joints nobody can see are left out of the picture. Their parts of the 3D body are translucent.
 
 The search runs beside the monitor's own perception. For a video file each frame waits for its body.
 A live camera waits for nothing: when a search takes longer than a frame, the monitor shows the last
@@ -88,8 +88,7 @@ member upside down (80%).
 - Four clips were never trained on. With every frame searched, the suits there (`kling`, `minimax`) score
   100% of joints; the crews 87% (`Crew-9_Science_Highlight.mp4`) and 72% (`jsc2024m000183_….mp4`).
 - The clips differ a lot. The worst suit clip is `cabin` (65% of joints, 88% of wrists), where the body
-  fills the frame. There and in `pika` the clothes are first taken for crew clothes: 33 of 40 suits are
-  right after 12 frames, 37 after 100.
+  fills the frame.
 
 Live speed on an M1 Pro, with a clip played like a camera at 24 frames a second: 15 to 22 readings a
 second, 8 to 10 body searches a second, and the body 0.07 to 0.08 seconds behind the picture. No other

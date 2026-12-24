@@ -25,6 +25,7 @@ import time
 import queue
 import threading
 import argparse
+from itertools import count
 import logging
 import numpy as np
 from pathlib import Path
@@ -59,7 +60,7 @@ from pipeline.step_reader import StepReader
 from pipeline.voice_alert import VoiceAlertSystem
 from pipeline.logger import ExperimentLogger
 from pipeline.playback import Playback
-from pipeline.hsv_detector import HSVBoxDetector, Detection
+from pipeline.hsv_detector import HSVBoxDetector
 
 
 def _make_box_detector(frame_width: int, frame_height: int):
@@ -368,10 +369,11 @@ class HARPipeline:
         self.every_frame    = every_frame
         self._playback      = None
         self.headless       = headless
-        self.enable_recording = enable_recording and not headless
-        self.enable_streaming = ENABLE_STREAMING if enable_streaming is None else enable_streaming
-        self.stream_host    = stream_host or STREAM_HOST
-        self.stream_port    = stream_port or STREAM_PORT
+        # Wanted: whether to record, and the (host, port) to stream to or None. _store() makes it so.
+        self.outputs = (enable_recording and not headless,
+                        (stream_host or STREAM_HOST, stream_port or STREAM_PORT)
+                        if (ENABLE_STREAMING if enable_streaming is None else enable_streaming) else None)
+        self._outputs_now = (False, None)
         self.streamer: Optional[NetworkStreamer] = None
         self.enable_cnn_ensemble = (CNN_ENSEMBLE_ENABLED if enable_cnn_ensemble is None
                                     else enable_cnn_ensemble)
@@ -393,7 +395,7 @@ class HARPipeline:
         self._observed_pose = None
         self._prev_dets     = None   # previous frame's HSV output: the pose hint
         self._file_fps      = None   # set by run() for file sources
-        self._running       = False
+        self._running       = True    # until stop(), which may come before the first frame
         self._last_pred     = (0, 0.0)
 
         if enable_voice is not None:
@@ -870,12 +872,23 @@ class HARPipeline:
         sm.on_step_recovered      = on_step_recovered
         sm.on_experiment_complete = on_experiment_complete
 
-    def _start_guidance(self):
+    def configure(self, voice, reminder_seconds, recording, streaming, stream_host, stream_port, camera=None):
+        """Apply the settings of the monitor page (gui/console.py), before or during a run."""
+        self.voice.switch(voice)
+        self._reminder_interval = reminder_seconds
+        self.outputs = recording, (stream_host or STREAM_HOST, stream_port) if streaming else None
+
+    def repeat_instruction(self):
+        step = self.state_machine.current_step
+        if step is not None:
+            self.voice.alert_repeat(step)
+
+    def _start_guidance(self, source=None):
         if not self._guidance_started:
             self._guidance_started = True
             self.voice.alert_experiment_start(self.state_machine.current_step,
                                               self.project.name if self.project else None)
-            self.exp_logger.log_experiment_start()
+            self.exp_logger.log_experiment_start(source)
 
     def _guide_waiting(self, t: float):
         """Repeat the expected action when a step has gone unconfirmed for a while."""
@@ -1186,7 +1199,7 @@ class HARPipeline:
         bodies = self.body_view
         if bodies is not None:
             skel_s, solid = bodies.landmarks((fw, fh))
-            painting = bodies.paint(view, [b["box"] for b in boxes if b["label"] != "main_box"])   # beside the side panel
+            self._body_try(bodies.draw, view, [b["box"] for b in boxes if b["label"] != "main_box"])
         else:
             pv.draw_body_overlay(view, overlay, mask)
 
@@ -1253,8 +1266,6 @@ class HARPipeline:
         panel = np.zeros((fh, SIDE_PANEL_W, 3), dtype=np.uint8)
         pv.render_side_panel(panel, status, pred_step, confidence, fps, ms, scene,
                              banner=self.model_banner or "", alert=alert)
-        if bodies is not None:
-            self._body_try(painting.result)
         pv.draw_boxes(view, boxes, task)
         if getattr(self, "transfer", None) and current:
             color = current["action"].split("_")[1]
@@ -1278,18 +1289,20 @@ class HARPipeline:
         t, size = self._viz_t, (FRAME_WIDTH, FRAME_HEIGHT)
         if self.body_view is not None and not (self._live and self.body_view.busy()):
             self._body_try(self.body_view.finish)
-        boxes, people, held = self._box_track(detections), [], {}
+        boxes, people, placed = self._box_track(detections), [], {}
         if self.body_view is not None:
             people = self._body_try(self.body_view.export, size) or []
         if people:
             flat, solid = self.body_view.landmarks(size)
-            held = {o["label"]: "left" if o["hand"] == pv.L_WR else "right" for o in pv.place_objects(flat, solid, boxes, size)
-                    if o["hand"] is not None}
+            placed = {o["label"]: {"place": np.r_[o["center"], o["size"]].round(3).tolist(),        # metres, as the bodies
+                                   "hand": {pv.L_WR: "left", pv.R_WR: "right"}.get(o["hand"])}
+                      for o in pv.place_objects(flat, solid, boxes, size)}
         seconds = float(np.mean(self._times)) if self._times else None
         self.monitor.show(
-            phase="live", t=t, size=size, people=people, held=held, body=self.body_view is not None,
+            phase="live", t=t, size=size, people=people, body=self.body_view is not None,
             people_t=t if self.body_view is None or self.body_view.searched is None else self.body_view.searched,
-            boxes=[{"label": b["label"], "box": np.round(b["box"], 1).tolist(), "alpha": round(b["alpha"], 2)} for b in boxes],
+            boxes=[{"label": b["label"], "box": np.round(b["box"], 1).tolist(), "alpha": round(b["alpha"], 2),
+                    **placed.get(b["label"], {})} for b in boxes],
             reading={"step": int(pred_step), "sure": round(float(confidence), 3)}, spoken=self._spoken_line(t),
             rate=round(1 / seconds, 1) if seconds else None, status=self._gui_status())
 
@@ -1415,10 +1428,11 @@ class HARPipeline:
     def _gui_status(self) -> dict:
         """The state machine's status with the health of recording and streaming."""
         summary, streamer = self.state_machine.get_status_summary(), self.streamer        # _store() may drop it meanwhile
-        summary["recording_active"] = self.video_writer is not None
+        summary["recording_active"], summary["recording_wanted"] = self.video_writer is not None, self.outputs[0]
         summary["streaming_active"] = streamer is not None and streamer.available
-        summary["stream_target"] = (f"{self.stream_host}:{self.stream_port}"
-                                    if self.enable_streaming else None)
+        target = self.outputs[1]
+        summary["stream_target"] = f"{target[0]}:{target[1]}" if target else None
+        summary["voice"] = "on" if self.voice.playing else "unavailable" if self.voice.enabled else "off"
         summary["model_banner"] = self.model_banner
         return summary
 
@@ -1439,6 +1453,32 @@ class HARPipeline:
         except queue.Full:
             pass
 
+    def _open_outputs(self, wanted):
+        """Start or end the recording and the stream. Only the thread that writes to them comes here."""
+        (record, target), (recording, streaming_to) = wanted, self._outputs_now
+        fps = self._file_fps or FPS
+        if record and not recording:
+            stem, folder = time.strftime("experiment_%Y%m%d_%H%M%S"), Path(LOCAL_RECORDING_DIR)
+            path = next(p for i in count() if not (p := folder / f"{stem}{f'_{i}' if i else ''}.mp4").exists())
+            writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), fps, (FRAME_WIDTH, FRAME_HEIGHT))
+            if writer.isOpened():
+                self.video_writer = writer
+                self.exp_logger.log_recording(path.name)
+                logger.info("Recording to: %s", path)
+            else:
+                logger.error("Cannot record to %s.", path)
+        elif recording and not record and self.video_writer is not None:
+            self.video_writer.release()
+            self.video_writer = None
+        if target != streaming_to:
+            if self.streamer is not None:                  # takes seconds, and the video goes on
+                threading.Thread(target=self.streamer.close, name="stream end", daemon=True).start()
+                self.streamer = None
+            if target is not None:
+                streamer = NetworkStreamer(*target, FRAME_WIDTH, FRAME_HEIGHT, fps)
+                self.streamer = streamer if streamer.available else None
+        self._outputs_now = wanted
+
     def _store(self, frame: np.ndarray, t: float) -> np.ndarray:
         """Bring a frame to the size everything works with, then record it, stream it and show it.
 
@@ -1446,6 +1486,9 @@ class HARPipeline:
         for file sources and not guaranteed for webcams), and the network stream is a fixed-size raw-video pipe
         (stream_sender.py) that a mismatched frame desyncs. process_frame() does the same for its own frames."""
         frame = to_frame_size(frame)
+        wanted = self.outputs                              # the page may change it any time
+        if wanted != self._outputs_now:
+            self._open_outputs(wanted)
         if self.video_writer:
             self.video_writer.write(frame)
         if self.streamer and not self.streamer.available:
@@ -1494,6 +1537,9 @@ class HARPipeline:
                     self.gui_queue.put(("stopped", repr(e)), timeout=5)
             self.exp_logger.log_alert(f"Monitoring stopped: {e!r}")
             raise
+        finally:
+            if self._guidance_started and not self.state_machine.experiment_complete:
+                self.exp_logger.log_experiment_ended(self.state_machine.current_step_idx)
 
     def _loop(self):
         cap = cv2.VideoCapture(self.source)
@@ -1535,24 +1581,7 @@ class HARPipeline:
         self._live = self._file_fps is None or (self.monitor is not None and not self.every_frame)
         watched = self.gui_queue is not None or not self.headless
 
-        # Video writer (local storage)
-        if self.enable_recording:
-            ts  = time.strftime("%Y%m%d_%H%M%S")
-            vw_path = str(Path(LOCAL_RECORDING_DIR) / f"experiment_{ts}.mp4")
-            fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-            self.video_writer = cv2.VideoWriter(vw_path, fourcc, FPS,
-                                                (FRAME_WIDTH, FRAME_HEIGHT))
-            logger.info("Recording to: %s", vw_path)
-
-        # Network streamer (push to a specific IP, alongside local storage)
-        if self.enable_streaming:
-            self.streamer = NetworkStreamer(self.stream_host, self.stream_port,
-                                            FRAME_WIDTH, FRAME_HEIGHT, FPS)
-            if not self.streamer.available:
-                self.streamer = None
-
-        self._start_guidance()
-        self._running = True
+        self._start_guidance(Path(self.source).name if isinstance(self.source, str) else f"Camera {self.source}")
         if self.monitor is not None:
             self._playback = Playback(cap, self._file_fps, self._store, every=self.every_frame)
 

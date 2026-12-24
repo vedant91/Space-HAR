@@ -1,24 +1,67 @@
-# The monitor page
+# The monitor
 
 ```sh
-python main.py --camera 0                    # opens the monitor in your browser
+python main.py                               # the camera set on the Settings page
 python main.py --video clip.mp4
-python main.py --project projects/my-project.json --camera 0
+python main.py --project projects/my-project.json --camera 1
 ```
 
-The page shows the camera picture with body, skeleton and boxes, the step being done, what the camera
-sees, a list of what happened, the procedure along Earth's horizon, and a large 3D body. Finished steps
-lie in daylight, the sun stands at the current step, and a step that was left out turns red.
+opens an operations console in your browser. Any current browser with WebGL 2 will do. Everything comes
+from this machine, so it works offline.
 
-- Drag the body to turn it, scroll to zoom, double-click to reset. Limbs nobody can see are blue glass:
-  they are guesses.
-- **Body and skeleton**, **Body** and **Skeleton** change both views.
-- **Open video**, **Use camera** and **Play again** start another run without a restart. A video opened
-  this way is copied to a temporary folder, which is deleted when the program ends.
-- A step the camera cannot check waits for **Confirm the crew did this**.
-- Closing the page does not stop the monitoring or the recording. Ctrl-C in the terminal does.
+## Monitor
 
-Any current browser with WebGL 2 will do. Everything comes from this machine, so it works offline.
+The bar at the top answers one question: is the experiment going right?
+
+| It says | When |
+|---|---|
+| **Nominal** (green) | Steps are confirmed in the planned order |
+| **Out of order** (amber) | A finished step was done again |
+| **No crew in view** (amber) | The camera has seen nobody for three seconds |
+| **Hold** (red) | A step was left out. It says which one to go back to, and stays until that step is done |
+| **Complete** (green) | All steps are confirmed, with the number of holds that had to be corrected |
+
+Beside it: running time, recording, network stream, voice, and how many pictures a second are analysed.
+
+- **Camera** is the untouched picture. Skeleton and object outlines are drawn over it and can be switched off.
+- **Crew body, 3D** shows a plain body, its skeleton and the payload boxes, always upright to the payload
+  camera and not to a floor. Parts the camera cannot see are translucent: they are estimates. Drag to turn,
+  scroll to zoom, double-click to reset, or look from the camera, the left, the right or above.
+- **Current step** gives the instruction, what the camera recognises now and how sure it is, whether hands
+  are in view and what they hold, and how far the trunk is tilted against the payload camera. A step the
+  camera cannot check waits for **Confirm step done**.
+- **Procedure** and **Event log** list the steps and what happened, with times since the start.
+- **Timeline** compares both: the upper lane is the procedure as done and as planned, the lower lane is what
+  the camera was sure to see. Amber there does not fit the plan. A red mark is an alarm.
+
+Closing the page does not stop the monitoring or the recording. **Stop** does, and so does Ctrl-C in the
+terminal.
+
+## Experiments
+
+Choose an experiment and start it with the camera or with a video file. A video opened this way is copied
+to a temporary folder, which is deleted when the program ends.
+
+**New experiment** takes one action per step. While you type, the page says who confirms the step: the
+camera, for actions the shipped model knows, or the crew. Experiments are files in `projects/`; saving under
+another name makes a copy. Projects with their own trained model are listed and can be started, but are
+made with the tools for them.
+
+## Past runs
+
+Every run of the monitor with its outcome, its steps, its holds and its length. The log can be downloaded as
+text or as JSON lines, the recording as MP4. The files are in `logs/` and `recordings/`. A run that ends
+before its last step is marked as not completed.
+
+## Settings
+
+Voice guidance and how often an open step is repeated, recording, the network stream and its receiver, and
+the camera number. Changes apply at once, also during a run; the camera changes with the next start. They are
+kept in `console_settings.json`. A command-line option such as `--no-voice` or `--stream-host` goes before the
+file until somebody changes that setting on the page.
+
+The stream is MPEG-TS over UDP to one IPv4 address. The receiver opens it with `ffplay udp://@:8554`. It needs
+ffmpeg on this machine. It is not encrypted.
 
 ## Watching from another machine
 
@@ -26,11 +69,9 @@ Any current browser with WebGL 2 will do. Everything comes from this machine, so
 python main.py --camera 0 --share
 ```
 
-prints an address that others in the same network can open. They can watch. They cannot confirm steps,
-open videos or stop the run; only a browser on the machine itself can. The picture is not encrypted and
-there is no password, so share only in a network you trust.
-
-`--stream` still sends the raw video to one receiver.
+prints an address that others in the same network can open. They see the Monitor page and nothing else, and
+cannot control anything; only a browser on the machine itself can. The picture is not encrypted and there is
+no password, so share only in a network you trust.
 
 ## Real time
 
@@ -48,7 +89,10 @@ that each picture meets its own body, and moves the body smoothly between two se
 | File | What it does |
 |---|---|
 | `gui/monitor.py` | The server (Python's own, no new package), who may do what, and the message format |
-| `gui/web/space.js` | All drawing on the graphics card: sky, horizon, picture, bodies |
-| `gui/web/monitor.js` | Receives the stream, keeps picture and body in step, fills in the text |
+| `gui/console.py` | Settings, experiments and past runs: what is allowed, and the files they are kept in |
+| `gui/web/monitor.js` | Receives the stream, keeps picture and body in step, judges how it goes, fills in the text |
+| `gui/web/scene.js` | The 3D view, on the graphics card |
+| `gui/web/timeline.js` | The timeline |
+| `gui/web/setup.js` | The pages Experiments, Past runs and Settings |
 | `pipeline/playback.py` | Plays the source at its own speed beside the analysis |
 | `models/body_mesh_fine.npz` | A finer version of the body mesh, for the graphics card. `tools/build_body_mesh.py` makes both |

@@ -101,7 +101,8 @@ class Lifter:
 # ── mesh ─────────────────────────────────────────────────────────────────
 
 class BodyMesh:
-    """Rest mesh, skin weights and colours for one outfit ("crew" or "suit")."""
+    """Rest mesh, skin weights and colours. The monitor always shows the plain body, "crew"; "suit" only dresses the
+    drawn people in training pictures (train/build_pose_dataset.py)."""
 
     def __init__(self, outfit: str = "crew", path=MESH):
         with np.load(path) as z:
@@ -111,8 +112,6 @@ class BodyMesh:
                 z[f"{outfit}_{k}"] for k in ("v", "n", "color", "faces", "bone_ix", "bone_w"))
         self.color = self.color.astype(np.float32)
         self.bone_ix = self.bone_ix.astype(np.intp)
-        # How solid each vertex looks over the video: a helmet may be covered, a face stays recognisable.
-        self.cover = 1 - .65 * (self.bone_w * (self.bone_ix == B["head"])).sum(1) if outfit == "crew" else np.ones(len(self.v))
         self.holds = np.isin(self.bone_ix[:, 0], [B[n] for n in ("l_farm", "l_hand", "r_farm", "r_hand")])
         self._rest = _bone_frames(REST)
         weight = np.zeros((len(self.v), len(BONES)), np.float32)
@@ -162,7 +161,7 @@ def firm(observed):
 
 
 @lru_cache(maxsize=2)
-def mesh(outfit: str) -> BodyMesh:
+def mesh(outfit: str = "crew") -> BodyMesh:
     return BodyMesh(outfit)
 
 
