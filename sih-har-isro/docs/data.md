@@ -10,7 +10,7 @@
 | NASA clips, with their source | [`dataset/nasa_iss/`](../dataset/nasa_iss) |
 | Training renders, training sets, every checkpoint, logs, all test videos | [Release `data-2026-12-24`](https://github.com/vedant91/Space-HAR/releases/tag/data-2026-12-24) |
 
-The last row is 13 GB. Git LFS on a free account stops all downloads of a repository beyond 10 GB, so it is a
+The last row is 14 GB. Git LFS on a free account stops all downloads of a repository beyond 10 GB, so it is a
 release instead, which has no such limit.
 
 ## Files of the release

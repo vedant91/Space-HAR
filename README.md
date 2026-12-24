@@ -7,11 +7,10 @@
   <br><sub>The crew leaves out step 3. The console holds, names the missing step, sees it corrected, and carries on to 8 of 8. Double speed, footage from our digital twin.</sub>
 </p>
 
-| | |
+| Smart India Hackathon 2026 | Team Traviators |
 |---|---|
 | **Problem statement** | 26174, AI Human Activity Recognition for On-board BAS Experiments |
-| **Organisation** | Indian Space Research Organisation (ISRO), Smart India Hackathon 2026 |
-| **Team** | Traviators |
+| **Organisation** | Indian Space Research Organisation (ISRO) |
 | **Needs** | One camera, one laptop, no network |
 
 [See it](#see-it) · [How it works](#how-it-works) · [Results](#results) · [Try it](#try-it) · [What was asked for](#what-was-asked-for) · [Limits](#limits) · [Where everything is](#where-everything-is)
@@ -168,7 +167,7 @@ sih-har-isro/
 └── docs/          how it works and how well
 ```
 
-The training renders, all checkpoints and the logs (13 GB) are on the [Releases page](https://github.com/vedant91/Space-HAR/releases/tag/data-2026-12-24). [What is in which file](sih-har-isro/docs/data.md)
+The training renders, all checkpoints and the logs (14 GB) are on the [Releases page](https://github.com/vedant91/Space-HAR/releases/tag/data-2026-12-24). [What is in which file](sih-har-isro/docs/data.md)
 
 More: [the console](sih-har-isro/docs/monitor.md) · [steps and boxes](sih-har-isro/docs/bas-perception.md) · [3D body](sih-har-isro/docs/body-3d.md) · [picking, moving and placing](sih-har-isro/docs/object-carry.md) · [your own experiment](sih-har-isro/docs/project-setup.md) · [red and white box transfers](sih-har-isro/docs/tagged-transfer.md) · [the digital twin](sih-har-isro/docs/BLENDER_DIGITAL_TWIN.md)
 
