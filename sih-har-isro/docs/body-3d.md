@@ -111,6 +111,9 @@ the renders are not in the repository, and clips that are missing are skipped.
   fifth frame.
 - Nobody is drawn whose head is not recognised as one, for example from straight behind.
 - Without a shoulder in view nobody is drawn. Hands alone get no body. Empty clothes hanging in view can get one.
+- Head and shoulders alone, as at a desk webcam, are accepted only when the person is close (a clear face and
+  shoulders more than a fifth of the picture wide). The rest of the body is then the rest pose, shown as
+  estimated.
 - A body that fills the frame is the hardest case: see the cabin clip above.
 - Two people who overlap closely can swap or merge for a few frames.
 - The mesh has one adult build; it is scaled to the person, not fitted to their shape.

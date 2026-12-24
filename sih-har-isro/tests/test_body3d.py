@@ -126,6 +126,21 @@ def test_seen_joints_pass_through_the_lift_and_the_rest_is_filled_in():
     assert Lifter()(seen[:, :2], np.zeros(17)) is None
 
 
+@pytest.mark.parametrize("degrees", [0, 90, 180])
+def test_head_and_shoulders_alone_give_a_body_below_the_head(degrees):
+    a = np.radians(degrees)
+    turn = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
+    xy = (person()[0][:, :2] - (640, 330)) @ turn.T + (640, 330)
+    seen = np.arange(17) <= R_SH                                          # a webcam on a desk: face and shoulders
+    out = Lifter()(xy, seen)
+    np.testing.assert_allclose(out[:17][seen, :2], xy[seen], atol=1e-3)
+    down = out[[L_HIP, R_HIP], :2].mean(0) - out[[L_SH, R_SH], :2].mean(0)
+    assert down @ (out[[L_SH, R_SH], :2].mean(0) - out[NOSE, :2]) > 0     # hips on the far side from the head
+    assert Lifter()(xy, seen & (np.arange(17) != R_SH)) is None           # one shoulder is too little
+    assert out[NOSE, 2] < 0                                               # they face the camera
+    assert Lifter()(xy[MIRROR], seen)[NOSE, 2] > 0                        # left and right swapped: they face away
+
+
 @pytest.mark.parametrize("yaw", [-55, 55])
 def test_lift_puts_the_turned_away_shoulder_behind(yaw):
     seen, truth = person(yaw=yaw)
@@ -198,6 +213,16 @@ def test_someone_sideways_or_upside_down_is_found(degrees, monkeypatch):
     for i in range(12, 30):
         v.update(BLANK, i / 25)
     assert v.shown()
+
+
+def test_someone_close_to_a_webcam_gets_a_body():
+    near = person(y=600, k=800)[0]
+    near[R_SH + 1:] = 0                                                   # nothing below the shoulders is in the picture
+    (shown,) = view_of(near, frames=5).shown()
+    assert shown.visible[:R_SH + 1].all() and not shown.visible[R_SH + 1:].any()
+    far = person(y=400, k=200)[0]
+    far[R_SH + 1:] = 0
+    assert not view_of(far, frames=5).shown()                             # small shoulders alone stay a doubt
 
 
 def test_nobody_gets_two_bodies():
