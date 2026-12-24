@@ -118,9 +118,6 @@ class Eyes:
     def hand(self, bgr, elbow, wrist, other_wrist, size):
         """21x3 hand joints next to `wrist`, or None."""
 
-    def mask(self, bgr):
-        """Person mask as uint8 0..255, or None."""
-
 
 class VisionPose(Eyes):
     def __init__(self):
@@ -129,8 +126,6 @@ class VisionPose(Eyes):
         self._pool = ThreadPoolExecutor(3)
         self._hand = Vision.VNDetectHumanHandPoseRequest.alloc().initWithCompletionHandler_(None)
         self._hand.setMaximumHandCount_(2)
-        self._mask = Vision.VNGeneratePersonSegmentationRequest.alloc().initWithCompletionHandler_(None)
-        self._mask.setQualityLevel_(1)                    # balanced
 
     @staticmethod
     def _run(request, bgr):
@@ -195,19 +190,3 @@ class VisionPose(Eyes):
             if best is not None:
                 return best
         return None
-
-    def mask(self, bgr):
-        """Person mask as uint8 0..255 at Vision's own resolution, or None."""
-        with objc.autorelease_pool():
-            found = self._run(self._mask, bgr)
-            if not found:
-                return None
-            buffer = found[0].pixelBuffer()
-            Quartz.CVPixelBufferLockBaseAddress(buffer, 1)
-            try:
-                w, h, row = (f(buffer) for f in (Quartz.CVPixelBufferGetWidth, Quartz.CVPixelBufferGetHeight,
-                                                 Quartz.CVPixelBufferGetBytesPerRow))
-                raw = Quartz.CVPixelBufferGetBaseAddress(buffer).as_buffer(row * h)
-                return np.frombuffer(raw, np.uint8).reshape(h, row)[:, :w].copy()
-            finally:
-                Quartz.CVPixelBufferUnlockBaseAddress(buffer, 1)

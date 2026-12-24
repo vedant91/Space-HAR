@@ -9,49 +9,131 @@
 <script type="module" src="/monitor.js"></script>
 </head>
 <body>
-<canvas id="space" aria-hidden="true"></canvas>
-<canvas id="marks" aria-hidden="true"></canvas>
-
-<header>
+<header id="bar">
   <h1 id="title">Experiment monitor</h1>
-  <p id="clock" aria-label="Time since the start">0:00</p>
-  <ul id="health"></ul>
-  <nav id="controls" hidden>
-    <button id="again" type="button">Play again</button>
-    <button id="open" type="button">Open video</button>
-    <button id="camera" type="button">Use camera</button>
-    <button id="full" type="button">Full screen</button>
-    <input id="file" type="file" accept=".mp4,.mov,.m4v,.avi,.mkv,.webm" hidden>
+  <nav id="tabs" aria-label="Pages" hidden>
+    <a href="#monitor">Monitor</a>
+    <a href="#experiments">Experiments</a>
+    <a href="#runs">Past runs</a>
+    <a href="#settings">Settings</a>
   </nav>
+  <div id="controls" hidden>
+    <button id="again" type="button">Restart</button>
+    <button id="stop" type="button">Stop</button>
+  </div>
+  <button id="full" type="button">Full screen</button>
 </header>
 
-<section id="video" aria-label="Camera picture">
-  <p id="message" role="status">Connecting</p>
-</section>
+<div id="strip">
+  <p id="verdict" role="status"><b></b><span></span></p>
+  <dl id="health"></dl>
+</div>
 
-<fieldset id="layers">
-  <legend>Draw on the person</legend>
-  <label><input type="radio" name="layer" value="both" checked><span>Body and skeleton</span></label>
-  <label><input type="radio" name="layer" value="body"><span>Body</span></label>
-  <label><input type="radio" name="layer" value="skeleton"><span>Skeleton</span></label>
-</fieldset>
+<main id="monitor" class="page">
+  <div id="left">
+    <section id="picture" class="panel" aria-labelledby="picture-name">
+      <header>
+        <h2 id="picture-name">Camera</h2>
+        <p id="source"></p>
+        <fieldset class="picks">
+          <legend>Draw over the picture</legend>
+          <label><input type="checkbox" id="show-skeleton" checked><span>Skeleton</span></label>
+          <label><input type="checkbox" id="show-objects" checked><span>Objects</span></label>
+        </fieldset>
+      </header>
+      <div id="screen"><canvas id="video"></canvas><p id="message"></p></div>
+    </section>
+    <section id="now" class="panel" aria-label="Current step">
+      <div id="task">
+        <p id="count"></p>
+        <h2 id="step"></h2>
+        <p id="what"></p>
+        <p id="next"></p>
+        <div id="answers" hidden>
+          <button id="confirm" type="button" class="main" hidden>Confirm step done</button>
+          <button id="repeat" type="button">Repeat instruction</button>
+        </div>
+      </div>
+      <dl id="facts"></dl>
+    </section>
+  </div>
 
-<section id="now" aria-live="polite">
-  <p id="count"></p>
-  <h2 id="step"></h2>
-  <p id="what"></p>
-  <button id="confirm" type="button" hidden>Confirm the crew did this</button>
-</section>
+  <section id="body" class="panel" aria-labelledby="body-name">
+    <header>
+      <h2 id="body-name">Crew body, 3D</h2>
+      <fieldset class="picks">
+        <legend>Show</legend>
+        <label><input type="radio" name="layer" value="both" checked><span>Both</span></label>
+        <label><input type="radio" name="layer" value="model"><span>Model</span></label>
+        <label><input type="radio" name="layer" value="skeleton"><span>Skeleton</span></label>
+      </fieldset>
+      <div id="views" class="picks" role="group" aria-label="Look from">
+        <button type="button" data-view="camera">Camera</button>
+        <button type="button" data-view="left">Left</button>
+        <button type="button" data-view="right">Right</button>
+        <button type="button" data-view="above">Above</button>
+      </div>
+    </header>
+    <div id="room" aria-label="3D body. Drag to turn it, scroll to zoom, double-click to reset.">
+      <canvas id="model"></canvas>
+      <canvas id="ink"></canvas>
+      <p id="nobody"></p>
+    </div>
+    <ul id="legend">
+      <li class="left">Left side</li>
+      <li class="right">Right side</li>
+      <li class="guess">Out of view, estimated</li>
+    </ul>
+  </section>
 
-<section id="seen">
-  <dl id="facts"></dl>
-  <ol id="log" aria-label="What happened"></ol>
-</section>
+  <div id="side">
+    <section id="procedure" class="panel" aria-labelledby="procedure-name">
+      <header><h2 id="procedure-name">Procedure</h2><p id="progress"></p></header>
+      <ol id="steps"></ol>
+    </section>
+    <section id="events" class="panel" aria-labelledby="events-name">
+      <header><h2 id="events-name">Event log</h2></header>
+      <ol id="log"></ol>
+    </section>
+  </div>
 
-<section id="body" aria-label="3D body. Drag to turn it, scroll to zoom, double-click to reset.">
-  <p id="nobody"></p>
-</section>
+  <section id="timeline" class="panel" aria-label="Timeline. The procedure list and the event log say the same in words.">
+    <canvas id="track"></canvas>
+  </section>
+</main>
 
-<ol id="steps" aria-label="Procedure"></ol>
+<main id="experiments" class="page" hidden>
+  <section class="panel" aria-labelledby="choice-name">
+    <header><h2 id="choice-name">Experiments</h2><button id="new" type="button">New experiment</button></header>
+    <ul id="choice" class="rows"></ul>
+  </section>
+  <section id="chosen" class="panel" aria-live="polite"></section>
+  <input id="file" type="file" accept=".mp4,.mov,.m4v,.avi,.mkv,.webm" hidden>
+  <datalist id="known"></datalist>
+</main>
+
+<main id="runs" class="page" hidden>
+  <section class="panel" aria-labelledby="runs-name">
+    <header><h2 id="runs-name">Past runs</h2></header>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Started</th><th>Experiment</th><th>Source</th><th>Steps</th><th>Holds</th><th>Length</th><th>Outcome</th></tr></thead>
+        <tbody id="past"></tbody>
+      </table>
+      <p id="no-runs" class="empty" hidden>No runs yet. Every run you start is listed here with its log and its recording.</p>
+    </div>
+  </section>
+  <section id="run" class="panel" aria-live="polite"></section>
+</main>
+
+<main id="settings" class="page" hidden>
+  <form id="form" class="panel" autocomplete="off"></form>
+  <section id="machine" class="panel" aria-labelledby="machine-name">
+    <header><h2 id="machine-name">This machine</h2></header>
+    <dl id="about"></dl>
+  </section>
+</main>
+
+<p id="notice" role="alert" hidden></p>
 </body>
 </html>

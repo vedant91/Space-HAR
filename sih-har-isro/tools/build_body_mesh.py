@@ -1,7 +1,9 @@
 """
-Build the rest meshes that pipeline/body3d.py poses: models/body_mesh.npz.
+Build the rest meshes that pipeline/body3d.py poses: models/body_mesh.npz, and
+models/body_mesh_fine.npz for the monitor page.
 
-Each outfit ("crew", "suit") is a smooth union of simple volumes attached to the
+"crew" is the body the monitor shows, "suit" only dresses people in training
+pictures. Each is a smooth union of simple volumes attached to the
 rest skeleton, meshed with surface nets. A vertex's skin weights come from how
 close each bone's own volume is to it. Edit the volumes below and re-run:
 
@@ -192,6 +194,6 @@ def build(outfit, fine):
 
 
 if __name__ == "__main__":
-    for path, fine in ((MESH, False), (MESH.with_name("body_mesh_fine.npz"), True)):
-        np.savez_compressed(path, **{f"{o}_{k}": a for o in ("crew", "suit") for k, a in build(o, fine).items()})
+    for path, outfits in ((MESH, ("crew", "suit")), (MESH.with_name("body_mesh_fine.npz"), ("crew",))):
+        np.savez_compressed(path, **{f"{o}_{k}": a for o in outfits for k, a in build(o, path != MESH).items()})
         print(f"wrote {path} ({path.stat().st_size / 1e6:.2f} MB)")

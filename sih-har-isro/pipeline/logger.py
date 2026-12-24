@@ -8,7 +8,6 @@ Log format:
     [HH:MM:SS.mmm] [STATUS]  Step N | {name} | confidence={val} | duration={val}s
 """
 
-import os
 import time
 import json
 import logging
@@ -28,11 +27,11 @@ class ExperimentLogger:
     Each log entry is both human-readable and parseable as JSON Lines.
     """
 
-    def __init__(self, session_id: Optional[str] = None, log_dir: str = LOG_DIR,
+    def __init__(self, session_id: Optional[str] = None, log_dir: Optional[str] = None,
                  total_steps: int = len(EXPERIMENT_STEPS), project_name: Optional[str] = None):
         self.total_steps = total_steps
         self.project_name = project_name
-        self.log_dir = Path(log_dir)
+        self.log_dir = Path(log_dir or LOG_DIR)
         self.log_dir.mkdir(parents=True, exist_ok=True)
 
         # LOG_FILENAME_FORMAT has only second resolution, so two loggers built
@@ -161,14 +160,30 @@ class ExperimentLogger:
                  "message": alert_text}
         self._write(text, entry)
 
-    def log_experiment_start(self):
+    def log_experiment_start(self, source: Optional[str] = None):
+        """source: what the live monitor watches. Tests and simulations have none."""
         ts = self._elapsed()
-        text = f"[{ts}] [STARTED]   Experiment execution begun."
+        text = f"[{ts}] [STARTED]   Experiment execution begun." + (f" Source: {source}." if source else "")
         entry = {"event": "experiment_start", "timestamp": ts,
-                 "wall_time": datetime.now().isoformat()}
+                 "wall_time": datetime.now().isoformat(), "total_steps": self.total_steps}
+        if source:
+            entry["source"] = source
         if self.project_name:
             entry["project"] = self.project_name
         self._write(text, entry)
+
+    def log_recording(self, file: str):
+        ts = self._elapsed()
+        self._write(f"[{ts}] [RECORDING] {file}",
+                    {"event": "recording", "timestamp": ts, "wall_time": datetime.now().isoformat(), "file": file})
+
+    def log_experiment_ended(self, steps_completed: int):
+        """Monitoring ended before the last step was confirmed. Without this the log would just stop."""
+        ts = self._elapsed()
+        self._write(f"[{ts}] [ENDED]     Monitoring ended early | Steps Completed: {steps_completed}/{self.total_steps} | "
+                    "Outcome: INCOMPLETE",
+                    {"event": "experiment_ended", "timestamp": ts, "wall_time": datetime.now().isoformat(),
+                     "steps_completed": steps_completed, "outcome": "INCOMPLETE"})
 
     def log_experiment_complete(self, total_duration_sec: float,
                                 steps_completed: int, steps_skipped: int,
@@ -195,7 +210,7 @@ class ExperimentLogger:
             f"           Steps Skipped  : {steps_skipped}\n"
             f"           Recovery Events: {recovery_events}\n"
             f"           Outcome        : {outcome}\n"
-            "=" * 70
+            + "=" * 70
         )
         entry = {
             "event": "experiment_complete", "timestamp": ts,

@@ -1,0 +1,205 @@
+// The pages beside the monitor: choose and write experiments, read past runs, change settings.
+import { $, ask, list, minutes, node, notice, put } from "/ui.js";
+
+let data = null, chosen = "", current = () => ({});
+
+async function load() {
+  try {
+    data = await (await fetch("/setup")).json();
+    return true;
+  } catch {
+    notice("The monitor does not answer. Check that it is still running.", true);
+    return false;
+  }
+}
+
+const button = (text, onclick, props = {}) => node("button", text, { type: "button", onclick, ...props });
+const steps = n => `${n} ${n === 1 ? "step" : "steps"}`;
+
+// ── experiments ──────────────────────────────────────────────────────────
+
+async function experiments() {
+  if (!await load()) return;
+  const running = data.experiments.find(e => e.name === current().title);
+  if (!data.experiments.some(e => e.file === chosen)) chosen = running?.file ?? "";
+  // instructions the camera can check, offered while writing a step
+  list($("known"), data.experiments[0].steps.map(s => s.name), text => [node("option", "", { value: text })]);
+  choice();
+  describe();
+}
+
+function choice() {
+  $("choice").replaceChildren(...data.experiments.map(e => {
+    const row = button([node("b", e.name), node("span", e.problem ? "Cannot start" : steps(e.steps.length), { className: e.problem ? "warn" : "" })],
+                       () => { chosen = e.file; choice(); describe(); });
+    row.setAttribute("aria-pressed", String(e.file === chosen));
+    return node("li", row);
+  }));
+}
+
+const maySwitch = name => !current().live || confirm(`Stop the running experiment and start ${name}?`);
+
+function describe() {
+  const e = data.experiments.find(e => e.file === chosen);
+  const start = async (path, body) => { if (await ask(`${path}experiment=${encodeURIComponent(e.file)}`, body)) location.hash = "#monitor"; };
+  const parts = [node("header", [node("h2", e.name), ...e.editable ? [button("Edit", () => edit(e))] : []])];
+  if (e.problem) parts.push(node("p", e.problem, { className: "warn" }));
+  else {
+    const file = $("file");
+    file.onchange = async () => {
+      const video = file.files[0];
+      file.value = "";
+      if (!video || !maySwitch(e.name)) return;
+      notice(`Opening ${video.name}`);
+      start(`/open?name=${encodeURIComponent(video.name)}&`, video);
+    };
+    parts.push(node("div", [
+      button(`Start with camera ${data.settings.camera}`, () => { if (maySwitch(e.name)) start("/camera?"); }, { className: "main" }),
+      button("Start with a video file", () => file.click()),
+    ], { className: "actions" }));
+  }
+  if (e.steps.length) parts.push(node("ol", e.steps.map((s, i) => node("li", [node("b", String(i + 1)), node("span", s.name), who(s.crew)])), { className: "rows steps" }));
+  $("chosen").replaceChildren(...parts);
+}
+
+const who = crew => node("em", crew ? "Crew confirms" : "Camera confirms", { className: crew ? "crew" : "" });
+
+function edit(e) {
+  const rows = node("ol", [], { className: "rows steps" }), title = node("input", "", { value: e?.name ?? "", maxLength: 80, required: true, id: "new-name" });
+  const texts = () => [...rows.querySelectorAll("input")];
+  let asked = 0;
+
+  async function check() {                                // which steps can the camera confirm?
+    const mine = ++asked, filled = texts().filter(i => i.value.trim());
+    const query = filled.map(i => `step=${encodeURIComponent(i.value)}`).join("&");
+    const crew = filled.length ? await (await fetch(`/draft?${query}`)).json().catch(() => []) : [];
+    if (mine !== asked) return;
+    texts().forEach(i => i.parentElement.querySelector("em").replaceWith(filled.includes(i) ? who(crew[filled.indexOf(i)]) : node("em")));
+  }
+  function count() {
+    [...rows.children].forEach((row, i, all) => {
+      row.firstElementChild.textContent = i + 1;
+      row.querySelector("input").setAttribute("aria-label", `Step ${i + 1}`);
+      const [up, down] = row.querySelectorAll("button");
+      up.disabled = i === 0;
+      down.disabled = i === all.length - 1;
+    });
+    check();
+  }
+  function add(text = "") {
+    const input = node("input", "", { value: text, maxLength: 160 });
+    input.setAttribute("list", "known");
+    input.oninput = check;
+    const act = (text, what) => button(text, () => { what(); count(); });
+    const row = node("li", [node("b"), input, node("em"),
+      act("Up", () => row.previousElementSibling.before(row)), act("Down", () => row.nextElementSibling.after(row)), act("Remove", () => row.remove())]);
+    rows.append(row);
+    return input;
+  }
+
+  (e?.steps.map(s => s.name) ?? ["", "", ""]).forEach(text => add(text));
+  const form = node("form", [
+    node("header", node("h2", e ? "Edit experiment" : "New experiment")),
+    node("p", [node("label", "Name", { htmlFor: "new-name" }), title], { className: "field" }),
+    node("p", "Write one action per step, in the order the crew does them. Steps the camera knows are offered while you type; all others wait for the crew to confirm them."),
+    rows,
+    node("div", [button("Add step", () => { add().focus(); count(); }), node("button", "Save experiment", { className: "main" }), button("Cancel", describe)], { className: "actions" }),
+  ], { autocomplete: "off" });
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const lines = texts().map(i => i.value.trim()).filter(Boolean);
+    if (!await ask("/experiment", { name: title.value.trim(), steps: lines, file: e?.file })) return;
+    const saved = title.value.trim();
+    await load();
+    chosen = data.experiments.find(x => x.name === saved)?.file ?? "";
+    choice();
+    describe();
+    notice(`Saved ${saved}`);
+  };
+  $("chosen").replaceChildren(form);
+  count();
+  title.focus();
+}
+$("new").onclick = () => { if (data) edit(null); };
+
+// ── past runs ────────────────────────────────────────────────────────────
+
+const OUTCOME = { SUCCESS: ["Complete", "good"], RECOVERED: ["Complete after a hold", "good"], PARTIAL: ["Steps left out", "warn"], INCOMPLETE: ["Not completed", "warn"] };
+const outcome = run => OUTCOME[run.outcome] ?? ["No end recorded", ""];       // still running, or the machine went off
+const day = text => new Date(text).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+
+async function runs() {
+  let past;
+  try { past = await (await fetch("/runs")).json(); } catch { return notice("The past runs could not be read.", true); }
+  $("no-runs").hidden = past.length > 0;
+  const show = run => {
+    for (const row of $("past").children) row.toggleAttribute("aria-current", row.dataset.run === run.run);
+    detail(run);
+  };
+  $("past").replaceChildren(...past.map(run => {
+    const [text, colour] = outcome(run), open = button(day(run.began), () => show(run));
+    const row = node("tr", [node("td", open), ...[run.experiment, run.source, `${run.steps.length} of ${run.total}`, String(run.holds.length), minutes(run.seconds)].map(v => node("td", v)),
+                            node("td", text, { className: colour })], { onclick: () => show(run) });
+    row.dataset.run = run.run;
+    return row;
+  }));
+  if (past.length) show(past[0]); else $("run").replaceChildren();
+}
+
+function detail(run) {
+  const link = (text, kind, name) => node("a", text, { href: `/${kind}?name=${encodeURIComponent(name)}`, download: name });
+  const happened = [
+    ...run.steps.map(s => [s.at, `Step ${s.name} confirmed${s.status === "MANUAL" ? " by the crew" : `, ${Math.round(100 * s.sure)}% sure`}`, "good"]),
+    ...run.holds.map(h => [h.at, h.kind === "step_skipped" ? `Hold: step ${h.expected} was left out, step ${h.observed} was seen` : `Out of order: step ${h.observed} was done again`, "bad"]),
+    ...run.alerts.map(a => [a.at, a.text, "warn"]),
+  ].sort((a, b) => a[0] - b[0]);
+  $("run").replaceChildren(
+    node("header", node("h2", run.experiment)),
+    node("p", `${day(run.began)}, ${run.source}. ${outcome(run)[0]}, ${run.steps.length} of ${run.total} steps.`),
+    node("div", [link("Log as text", "log", `${run.run}.txt`), link("Log as data", "log", `${run.run}.jsonl`),
+                 ...run.recordings.map((file, i) => link(i ? `Recording ${i + 1}` : "Recording", "recording", file))], { className: "actions" }),
+    node("ol", happened.map(([at, text, colour]) => node("li", [node("time", minutes(at)), node("span", text)], { className: colour })), { className: "log" }));
+}
+
+// ── settings ─────────────────────────────────────────────────────────────
+
+const FIELDS = [
+  ["Voice guidance", [["voice", "Speak instructions and alarms", "switch"], ["reminder_seconds", "Repeat an open step after", "number", "seconds. 0 never repeats"]]],
+  ["Recording", [["recording", "Record every run on this machine", "switch"]]],
+  ["Video stream", [["streaming", "Send the video to another machine", "switch"], ["stream_host", "Address", "text", "IPv4 address of the receiver"], ["stream_port", "Port", "number"]]],
+  ["Camera", [["camera", "Camera number", "number", "0 is the first camera. Used from the next start"]]],
+];
+
+async function settings() {
+  if (!await load()) return;
+  const inputs = {};
+  const field = ([key, label, kind, hint]) => {
+    const value = data.settings[key], id = `set-${key}`;
+    inputs[key] = node("input", "", kind === "switch" ? { type: "checkbox", checked: value, id } : { type: kind, value, id, ...kind === "number" ? { min: 0, step: 1 } : {} });
+    if (kind === "switch") inputs[key].setAttribute("role", "switch");
+    return node("p", [node("label", label, { htmlFor: id }), inputs[key], ...hint ? [node("small", hint)] : []], { className: "field" });
+  };
+  $("form").replaceChildren(node("header", [node("h2", "Settings"), node("button", "Save settings", { className: "main" })]),
+    ...FIELDS.map(([name, fields]) => node("fieldset", [node("legend", name), ...fields.map(field)])));
+  $("form").onsubmit = async event => {
+    event.preventDefault();
+    const now = Object.fromEntries(Object.entries(inputs).map(([key, i]) => [key, i.type === "checkbox" ? i.checked : i.type === "number" ? Math.round(Number(i.value)) : i.value.trim()]));
+    const changed = Object.fromEntries(Object.entries(now).filter(([key, value]) => value !== data.settings[key]));
+    if (!Object.keys(changed).length) return notice("Nothing has changed");
+    if (await ask("/settings", changed)) { notice("Settings saved. They apply from now on"); settings(); }
+  };
+  const { machine: m, settings: s } = data;
+  list($("about"), [
+    ["Free space", `${(m.free / 1e9).toFixed(0)} GB`], ["Recordings", m.recordings], ["Logs", m.logs],
+    ["Step model", current().model || "Loaded with the first run"],
+    ["Video stream", m.ffmpeg ? `The receiver opens it with: ffplay udp://@:${s.stream_port}` : "Not possible here: ffmpeg is not installed"],
+    ["Other viewers", m.share ? `Can watch at ${m.share}` : "None. Start the monitor with --share to let this network watch"],
+    ["Internet", "Not used. Everything runs on this machine"],
+  ], ([key, value]) => [node("dt", key), node("dd", value)]);
+}
+
+/** Returns what to do when one of these pages is opened. */
+export function setup(monitor) {
+  current = monitor.current;
+  return { experiments, runs, settings };
+}

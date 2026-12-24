@@ -15,6 +15,12 @@ if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 
+@pytest.fixture(autouse=True)
+def logs_of_tests(tmp_path, monkeypatch):
+    """The experiment logs in logs/ are the record of real runs. Tests write theirs elsewhere."""
+    monkeypatch.setattr("pipeline.logger.LOG_DIR", str(tmp_path / "logs"))
+
+
 @pytest.fixture
 def repo_root() -> Path:
     return REPO

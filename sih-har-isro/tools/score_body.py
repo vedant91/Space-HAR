@@ -59,8 +59,6 @@ def compare(shown, label):
     near = lambda c, h: np.linalg.norm(c - h["centre"]) < .6 * max(h["size"], 40)
     n.update(hands=len(label["hands"]), hands_found=sum(any(near(c, h) for c in hands) for h in label["hands"]),
              hands_shown=len(hands), hands_right=sum(any(near(c, h) for h in label["hands"]) for c in hands))
-    if shown and label["kind"] != "hands":                 # where only hands are in view, nobody labelled the clothes
-        n.update(dressed=1, dressed_right=shown[0].outfit == label["kind"])
     return n
 
 
@@ -68,7 +66,7 @@ def report(name, n):
     share = lambda a, b: f"{100 * n[a] / n[b]:.0f}%" if n[b] else "-"
     print(f"{name:22s} people {n['found']}/{n['people']}, {n['extra']} too many  joints {share('right', 'joints')}  wrists {share('wrists_right', 'wrists')}  "
           f"shown but wrong {share('wrong', 'shown')}, not visible {share('unseen', 'shown')}  hands found {share('hands_found', 'hands')}, "
-          f"right {share('hands_right', 'hands_shown')}  outfit {n['dressed_right']}/{n['dressed']}", flush=True)
+          f"right {share('hands_right', 'hands_shown')}", flush=True)
 
 
 def renders(view, folder, takes, total):

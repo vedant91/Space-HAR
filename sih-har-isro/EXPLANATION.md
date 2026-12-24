@@ -1,5 +1,8 @@
 # What this project is, end to end
 
+> **History, not the current state.** Models, renders and results have been replaced since. Today's state is in the
+> [README](../README.md).
+
 Written 2026-09-21. Plain-language companion to
 `docs/designs/step-classifier-generalisation.md`. That document is the plan.
 This one explains what exists, how it fits together, and what is actually true.

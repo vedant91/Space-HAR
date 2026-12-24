@@ -1,133 +1,48 @@
-# ── Python ───────────────────────────────────────────────────────────────────
+# All work of this project is on GitHub: code, models, results and samples in this repository,
+# the large training data and logs on the Releases page (sih-har-isro/docs/data.md).
+# Left out below is only what a computer makes again by itself, and what is not ours to publish.
+
+# Python and editors
 __pycache__/
 *.py[cod]
 *.egg-info/
 .pytest_cache/
 .mypy_cache/
-
-# ── Virtual environments ─────────────────────────────────────────────────────
-.venv/
 .venv*/
 venv/
 env/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
 
-# ── Vendored runtime ─────────────────────────────────────────────────────────
-# `sih-har-isro/.runtime/site-packages` is a full checked-in copy of torch,
-# numpy, sympy and friends - roughly 300 MB, and the reason a clone of this
-# repo is ~330 MB when the actual project source is under 1 MB. Dependencies
-# belong in requirements.txt, which already lists them; a committed
-# site-packages is also platform- and Python-version-locked (these are
-# cp312 Windows builds), so it cannot serve the offline-deployment purpose it
-# looks like it was meant for on any other machine.
-#
-# NOTE: adding it here stops it growing further but does NOT shrink existing
-# clones - the objects are already in history. To actually reclaim the space
-# someone has to rewrite history (git filter-repo --path sih-har-isro/.runtime
-# --invert-paths) and force-push, which is a decision for the repo owner
-# because it invalidates every existing clone.
+# Installed packages and caches: requirements.txt brings them back
 .runtime/
-tmp/pip/
+.pip-cache/
+.tmp/
+/tmp/
+/tools/
+sih-har-isro/.showcase_deps/
 
-# ── Generated datasets and renders ───────────────────────────────────────────
-# Regenerate with:
-#   blender --background --factory-startup --python blender/render_dataset.py -- --plan study
-sih-har-isro/dataset/blender/
-sih-har-isro/dataset/blender_smoke/
-sih-har-isro/dataset/sequences_*/
-sih-har-isro/dataset/annotated/
-sih-har-isro/build/
+# Written by the program on each machine
+sih-har-isro/logs/experiment_log_*
 sih-har-isro/recordings/*.mp4
-
-# Keep the small ground-truth-only artefacts that document a run
-!sih-har-isro/dataset/**/meta.json
-!sih-har-isro/dataset/**/index.json
-
-# ── Blender ──────────────────────────────────────────────────────────────────
+sih-har-isro/console_settings.json
+sih-har-isro/config/tuned_overrides.json
+sih-har-isro/build/
+*.crash.txt
 *.blend1
 *.blend2
 
-# ── Runtime output ───────────────────────────────────────────────────────────
-sih-har-isro/config/tuned_overrides.json
-*.crash.txt
+# Raw data of several gigabytes: Releases page, or made again with blender/render_dataset.py
+runs/
+sih-har-isro/dataset/blender/
+sih-har-isro/dataset/blender_core/
+sih-har-isro/dataset/blender_smoke/
 
-# ── OS / editor ──────────────────────────────────────────────────────────────
-.DS_Store
-Thumbs.db
-.idea/
-.vscode/
-
-# ── MediaPipe pose bundles ───────────────────────────────────────────────────
-# lite + full are committed via Git LFS so a fresh clone is genuinely offline-
-# capable (the PS requires a standalone offline system). 'heavy' is a 30 MB
-# optional accuracy upgrade - fetch it on demand rather than paying for it in
-# every clone:  python tools/fetch_pose_model.py --variant heavy
-sih-har-isro/models/mediapipe/pose_landmarker_heavy.task
-
-# ── SMPL body model — licensed, not ours to redistribute ─────────────────────
-# The SMPL model file (basicmodel_neutral_lbs_10_207_0_v1.1.0.pkl) is
-# distributed under a license that requires each user to register and accept
-# its terms directly; it must not be redistributed via this repo. Every
-# teammate downloads their own copy after accepting the license at
-# https://smpl.is.tue.mpg.de/ and places it as documented in
-# sih-har-isro/docs/HANDOFF_YOLO_MEDIAPIPE.md / hmr-env agent notes.
+# Not ours to publish: everybody has to accept the SMPL licence themselves
 SMPL_NEUTRAL.pkl/
 hmr_models/
 
-# ── Local caches, scratch, and vendored tools — never project state ──────────
-.pip-cache/
-.tmp/
-sih-har-isro/.showcase_deps/
-/tools/
-
-# ── Local run logs ────────────────────────────────────────────────────────────
-# One pair of files per local pipeline run (timestamped); these are dev
-# scratch, not a deliverable. The small evaluation result JSONs in
-# sih-har-isro/logs/ (real_eval_*, t14_*, hmr_eval/) are NOT matched by this
-# and stay tracked.
-sih-har-isro/logs/experiment_log_*.txt
-sih-har-isro/logs/experiment_log_*.jsonl
-
-# ── The big rendered dataset — too large for plain git ────────────────────────
-# 11 GB, 22,349 frames. Transfer this directly (zip + shared drive, or a
-# separate Git LFS remote) rather than through a normal git push/pull —
-# see docs/HANDOFF_YOLO_MEDIAPIPE.md for how each teammate gets a copy.
-sih-har-isro/dataset/blender_core/
-# ── Sequence / feature-cache datasets ─────────────────────────────────────────
-sih-har-isro/dataset/seq_*/
-sih-har-isro/dataset/hmr3d_cache/
-sih-har-isro/dataset/real/
-sih-har-isro/dataset/real_astro_frames/
-sih-har-isro/dataset/yolo_boxes/
-sih-har-isro/dataset/yolo_boxes_finetune/
-sih-har-isro/dataset/yolo_boxes_real/
-
-# ── Extra experiment model checkpoints (not promoted) ─────────────────────────
-sih-har-isro/models/lstm_blender_core_yolo.onnx
-sih-har-isro/models/lstm_blender_core_yolo.pt
-sih-har-isro/models/lstm_merged_real3.onnx
-sih-har-isro/models/lstm_merged_real3.pt
-sih-har-isro/models/lstm_merged_v2.onnx
-sih-har-isro/models/lstm_merged_v2.pt
-sih-har-isro/models/yolo_boxes_heldout_har2.pt
-sih-har-isro/models/yolo_boxes_real_adapt.pt
-sih-har-isro/models/yolo_boxes_synth_only.pt
-sih-har-isro/models/yolo_boxes_teacher_real.pt
-sih-har-isro/models/yolov8n.pt
-sih-har-isro/yolov8n.pt
-
-# ── YOLO training run artefacts ───────────────────────────────────────────────
-runs/
-
-# ── Debug / scratch ───────────────────────────────────────────────────────────
-sih-har-isro/aruco_debug.png
-testing-videos/
-weights/
-
-# ── Python bytecode in tracked subdirs ────────────────────────────────────────
-sih-har-isro/gui/__pycache__/
-sih-har-isro/pipeline/__pycache__/
-
-# ── Not part of this submission (kept locally, never pushed) ─────────────────
+# A teammate's local folder, not part of this submission
 /Astra/
-/tmp/
-sih-har-isro/dataset/synthetic_gemini/

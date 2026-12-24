@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 
 from pipeline import vision_pose
-from pipeline.body3d import (L_AN, L_EL, L_HIP, L_KN, L_SH, L_WR, NOSE, R_AN, R_EL, R_HIP, R_KN, R_SH, R_WR, REST, Lifter, body_unit,
+from pipeline.body3d import (L_AN, L_EL, L_HIP, L_KN, L_SH, L_WR, NOSE, R_AN, R_HIP, R_KN, R_SH, R_WR, REST, Lifter, body_unit,
                              mesh, render_mesh)
 from pipeline import body_view
 from pipeline.body_view import HOLD_S, BodyView, trusted
@@ -46,7 +46,7 @@ class FakeEyes(Eyes):
 
 
 def view_of(*people, frames=3, fps=25):
-    v = BodyView("crew", eyes=FakeEyes(*people))
+    v = BodyView(eyes=FakeEyes(*people))
     for i in range(frames):
         v.update(np.zeros((SIZE[1], SIZE[0], 3), np.uint8), i / fps)
     return v
@@ -160,8 +160,10 @@ def test_body_view_follows_a_person_and_lets_go():
     frame, room = np.zeros((720, 1280, 3), np.uint8), np.zeros((300, 400, 3), np.uint8)
     v.draw(frame)
     v.scene(room, SIZE)
-    x, y = p[[L_SH, R_SH, L_HIP], :2].mean(0).astype(int)
+    x, y = p[[L_SH, L_EL], :2].mean(0).astype(int)
+    chest = p[[L_SH, R_SH, L_HIP, R_HIP], :2].mean(0).astype(int)
     assert frame[y, x].any() and not frame[:, :200].any() and room.std() > 5
+    assert not frame[chest[1], chest[0]].any()            # lines only: nothing covers the person in the picture
     v.eyes.now = []
     v.update(frame, .08 + HOLD_S / 2)
     assert v.shown()                                      # a short gap is bridged
@@ -289,13 +291,10 @@ def test_a_joint_outside_the_picture_is_not_seen():
     assert not out[[L_KN, R_KN]].any() and out[L_SH, 2] > 0
 
 
-def test_two_people_keep_their_places_hands_and_clothes():
-    """They come in changing order and are the same size within a pixel. One wears white, the other blue."""
+def test_two_people_keep_their_places_and_hands():
+    """They come in changing order and are the same size within a pixel."""
     (a, _), (b, _), rng = person(x=400), person(x=900), np.random.default_rng(0)
     frame = np.full((720, 1280, 3), 90, np.uint8)
-    for p, sleeve in ((a, (225, 225, 225)), (b, (200, 60, 30))):
-        for s, e, w in ((L_SH, L_EL, L_WR), (R_SH, R_EL, R_WR)):
-            cv2.polylines(frame, [p[[s, e, w], :2].astype(np.int32)], False, sleeve, 40)
     v = BodyView(eyes=FakeEyes())
     v.eyes.hand = lambda bgr, elbow, wrist, other, size: np.r_[[wrist], np.c_[wrist[:2] + rng.normal(0, 9, (20, 2)), np.ones(20)]]
     lead = []
@@ -306,8 +305,7 @@ def test_two_people_keep_their_places_hands_and_clothes():
         lead += [round(s.joints[L_SH, 0] / 500) for s in v.shown()[:1]]
     assert len(v.shown()) == 2 and len(set(lead)) == 1
     for s in v.shown():
-        p, clothes = (a, "suit") if s.joints[L_SH, 0] < 650 else (b, "crew")
-        assert s.outfit == clothes
+        p = a if s.joints[L_SH, 0] < 650 else b
         for hand, wrist in zip(s.hands, (L_WR, R_WR)):
             assert np.linalg.norm(hand[0, :2] - p[wrist, :2]) < 8
 
@@ -389,7 +387,7 @@ def test_a_box_in_the_hands_stays_in_view():
     """The detector sees it, so the trunk cannot be in front of it. The hand that holds it can."""
     p, _ = person()
     v = view_of(p)
-    x, y = v.shown()[0].joints[[L_SH, R_SH, L_HIP, R_HIP], :2].mean(0)
+    x, y = v.shown()[0].joints[[L_SH, L_HIP], :2].mean(0)      # a line of the trunk
     wrist = v.shown()[0].joints[R_WR, :2]
     chest, hand = (x - 40, y - 40, x + 40, y + 40), (*wrist - 40, *wrist + 40)
     video = np.random.default_rng(0).integers(0, 255, (720, 1280, 3), np.uint8)
@@ -397,10 +395,10 @@ def test_a_box_in_the_hands_stays_in_view():
     v.draw(bare)
     v.draw(held, [chest, hand])
     inside = np.s_[int(y) - 28:int(y) + 28, int(x) - 28:int(x) + 28]
-    assert (bare[inside] != video[inside]).any(-1).mean() > .9
+    assert (bare[inside] != video[inside]).any()
     np.testing.assert_array_equal(held[inside], video[inside])
     at = np.s_[int(wrist[1]) - 6:int(wrist[1]) + 6, int(wrist[0]) - 6:int(wrist[0]) + 6]
-    assert (held[at] != video[at]).any(-1).mean() > .9
+    assert (held[at] != video[at]).any()
 
 
 def painted(v):
@@ -481,17 +479,16 @@ def test_the_scorer_counts_misses_errors_and_surplus():
     from tools.score_body import compare
     s, = view_of(person()[0]).shown()
     p = np.c_[s.joints[:17, :2], np.full(17, 2.)]
-    label = {"kind": s.outfit, "persons": [{"box": [*p[:, :2].min(0), *p[:, :2].max(0)], "joints": p.tolist()}],
+    label = {"kind": "crew", "persons": [{"box": [*p[:, :2].min(0), *p[:, :2].max(0)], "joints": p.tolist()}],
              "hands": [{"centre": s.hand_centre(k), "size": 60} for k in (0, 1)]}
-    count = lambda *bodies: [compare(bodies, label)[k] for k in ("found", "extra", "right", "wrong", "hands_found", "hands_right", "dressed_right")]
-    assert count(s) == [1, 0, 12, 0, 2, 2, 1]
+    count = lambda *bodies: [compare(bodies, label)[k] for k in ("found", "extra", "right", "wrong", "hands_found", "hands_right")]
+    assert count(s) == [1, 0, 12, 0, 2, 2]
     assert count(s, s)[:2] == [1, 1]
     assert count()[:5] == [0, 0, 0, 0, 0] and compare((), label)["joints"] == 12
     p[L_WR, 0] += .11 * np.ptp(p[:, 1])                    # the label moves away from one wrist
     label["persons"][0]["joints"] = p.tolist()
     assert count(s)[2:4] == [11, 1]
     assert compare((s,), {"kind": "none", "persons": []}) == {"empty": 1, "ghost_frames": 1}
-    assert "dressed" not in compare((s,), {**label, "kind": "hands"})
 
 
 def test_training_labels_never_pass_off_a_guess_as_seen():
@@ -596,9 +593,11 @@ def test_a_live_camera_never_waits_for_the_body(monitor, monkeypatch):
     assert sum(kind == "frame" for kind, _ in p.gui_queue.queue) == 6
 
 
-def test_the_web_monitor_records_every_frame_and_shows_the_body(monitor, monkeypatch):
+def test_the_web_monitor_records_every_frame_and_shows_the_body(monitor, monkeypatch, tmp_path):
     """The page's picture comes from the player, the body from the analysis; neither waits for the other."""
+    from gui.console import Console
     from gui.monitor import Monitor
+    from pipeline import har_pipeline
     p, shot, sent, recorded = monitor("body", FakeEyes(person()[0])), rendered(), [], []
 
     class Film:
@@ -610,16 +609,21 @@ def test_the_web_monitor_records_every_frame_and_shows_the_body(monitor, monkeyp
             return self.i <= 30, shot.copy()
 
     class Recorder:
-        write, release = lambda self, f: recorded.append(f.shape), lambda self: recorded.append("closed")
+        def __init__(self, path, *how):
+            recorded.append((path.rsplit("/", 1)[0], how[1]))
+        isOpened, write, release = lambda self: True, lambda self, f: recorded.append(f.shape), lambda self: recorded.append("closed")
     monkeypatch.setattr(cv2, "VideoCapture", lambda source: Film())
-    page = Monitor(port=0)
+    monkeypatch.setattr(cv2, "VideoWriter", Recorder)
+    monkeypatch.setattr(har_pipeline, "LOCAL_RECORDING_DIR", str(tmp_path))
+    page = Monitor(port=0, console=Console(dict(voice=False), file=tmp_path / "settings.json"))
     monkeypatch.setattr(page, "_send", lambda kind, payload: sent.append((kind, payload)))
-    p.source, p.monitor, p.gui_queue, p.video_writer = "clip.mp4", page, page, Recorder()
+    p.source, p.monitor, p.gui_queue = "clip.mp4", page, page
+    page.attach(p)                                        # brings the settings: recording is on
     try:
         p.run()
     finally:
         page.close()
-    assert recorded == [(SIZE[1], SIZE[0], 3)] * 30 + ["closed"]
+    assert recorded == [(str(tmp_path), 25.0), *[(SIZE[1], SIZE[0], 3)] * 30, "closed"]
     states = [json.loads(payload) for kind, payload in sent if kind == 2]
     assert sum(kind == 1 for kind, _ in sent) == 30 and 0 < len(states)
     body = next(s["people"][0] for s in reversed(states) if s.get("people"))

@@ -61,15 +61,17 @@ def run_pipeline(source, headless: bool = False,
     from config.experiment_config import VOICE_ENABLED
 
     if not headless and gui == "web":
-        if enable_voice is None and project is None:
-            enable_voice = VOICE_ENABLED
-        run_web(source, project, share, port, dict(
-            enable_voice=enable_voice, project=project, lstm_path=activity_checkpoint, enable_streaming=enable_streaming,
-            stream_host=stream_host, stream_port=stream_port, enable_cnn_ensemble=enable_cnn_ensemble, viz_3d=viz_3d,
-            detector_weights=detector_weights, every_frame=every_frame), dict(start_step=start_step, pose_track=pose_track))
+        run_web(source, project, share, port,
+                given=dict(voice=enable_voice, streaming=enable_streaming, stream_host=stream_host, stream_port=stream_port,
+                           camera=None if isinstance(source, str) else source),
+                options=dict(viz_3d=viz_3d, every_frame=every_frame, detector_weights=detector_weights),
+                built_in=dict(lstm_path=activity_checkpoint, enable_cnn_ensemble=enable_cnn_ensemble),
+                first_only=dict(start_step=start_step, pose_track=pose_track))
         return
 
     from pipeline.har_pipeline import HARPipeline
+    if source is None:
+        source = 0
 
     # Qt (if installed) must own the main thread's event loop — decide up
     # front whether a real dashboard is available, since that determines
@@ -105,32 +107,37 @@ def run_pipeline(source, headless: bool = False,
     # calling launch_qt_dashboard directly here left gui/dashboard.py orphaned).
     from gui.dashboard import launch_dashboard
     launch_dashboard(gui_queue, on_close=pipeline.stop,
-                     enable_streaming=pipeline.enable_streaming,
-                     stream_host=pipeline.stream_host, stream_port=pipeline.stream_port,
+                     **(dict(enable_streaming=True, stream_host=pipeline.outputs[1][0], stream_port=pipeline.outputs[1][1])
+                        if pipeline.outputs[1] else {}),
                      on_confirm=pipeline.manual_requests.put,
                      steps=pipeline.state_machine.steps, project_name=project.name if project else None)
     pipeline_thread.join()
 
 
-def run_web(source, project, share, port, options, first_only):
+def run_web(source, project, share, port, given, options, built_in, first_only):
     """The pipeline on a web page (gui/monitor.py), one run after the other until somebody stops it with Ctrl-C.
-    `first_only`: options that belong to the first video."""
+    `given`: settings from the command line. `built_in`: options for the built-in experiment, whose place a project's
+    own model takes. `first_only`: options that belong to the first video."""
     import webbrowser
     from config.experiment_config import EXPERIMENT_STEPS
+    from gui.console import BUILT_IN, Console
     from gui.monitor import Monitor
 
-    monitor = Monitor(port, share)
+    monitor = Monitor(port, share, Console(given), project)
     print(f"\nMonitor: {monitor.url}" + (f"\nOthers in this network: {monitor.network_url()}" if share else "")
           + "\nClosing the page does not stop the monitoring. Ctrl-C does.\n", flush=True)
     webbrowser.open(monitor.url)
-    pipeline, camera = None, source if isinstance(source, int) else 0
+    pipeline = None
+    if source is None:
+        source = monitor.console.settings()["camera"]
     try:
         while source is not None:
             steps = project.steps if project else EXPERIMENT_STEPS
-            monitor.begin(project.name if project else "Red and yellow box sorting", steps, None if isinstance(source, int) else Path(source).name)
+            monitor.begin(project.name if project else BUILT_IN, steps, None if isinstance(source, int) else Path(source).name)
             try:
                 from pipeline.har_pipeline import HARPipeline    # takes seconds: the page is up before it
-                pipeline = HARPipeline(source=source, monitor=monitor, **options, **first_only)
+                pipeline = HARPipeline(source=source, monitor=monitor, project=project, **options, **first_only,
+                                       **({} if project else built_in))
                 monitor.attach(pipeline)
                 pipeline.run()
                 monitor.show(phase="ended")
@@ -141,8 +148,11 @@ def run_web(source, project, share, port, options, first_only):
             if pipeline is not None:
                 pipeline.close()
             pipeline, order = None, monitor.next_source()
+            if order != "again" or project is not monitor.project:
+                first_only = {}
+            project = monitor.project
             if order != "again":
-                source, first_only = camera if order == "camera" else order, {}
+                source = monitor.console.settings()["camera"] if order == "camera" else order
     except KeyboardInterrupt:
         print("Stopped.")
     finally:
@@ -233,73 +243,46 @@ def run_blender_digital_twin(render: bool = False):
     return result
 
 
-def print_status():
-    """Print current system status: models, data, etc."""
-    print("\n" + "="*60)
-    print("ISRO HAR — System Status")
-    print("="*60)
-
-    checks = {
-        "CNN model (.pt)":   Path("models/activity_cnn.pt"),
-        "CNN model (.onnx)": Path("models/activity_cnn.onnx"),
-        "LSTM model":        Path("models/lstm_classifier.pt"),
-        "Annotated data":    Path("dataset/annotated"),
-        "Skeleton sequences":Path("dataset/skeleton_sequences/X_sequences.npy"),
-        "Synthetic videos":  Path("dataset/synthetic_gemini/videos"),
-        "Logs":              Path("logs"),
-    }
-
-    for name, path in checks.items():
-        exists = "✅" if path.exists() else "❌"
-        print(f"  {exists}  {name:<30}  {path}")
-
-    print("\nHardware:")
-    try:
-        import torch
-        cuda = torch.cuda.is_available()
-        print(f"  {'✅' if cuda else '❌'}  CUDA (RTX 3050)    {'Available' if cuda else 'Not found'}")
-        if cuda:
-            print(f"     └─ {torch.cuda.get_device_name(0)} | {torch.cuda.get_device_properties(0).total_memory // 1024**3}GB")
-    except ImportError:
-        print("  ❌  PyTorch not installed")
-
-    # Report the pose backend, not just "is mediapipe importable". Importable
-    # is no longer sufficient information: MediaPipe 1.0 removed the
-    # `mp.solutions` API this project used to call, so a perfectly healthy
-    # `import mediapipe` can still leave the pipeline with no pose estimator.
-    # The Tasks API additionally needs a .task bundle on disk.
-    try:
-        from pipeline.pose_backend import describe as describe_pose_backend
-        info = describe_pose_backend()
-        ok = "✅" if info["usable"] else "❌"
-        print(f"  {ok}  MediaPipe        {info['mediapipe_version']} "
-              f"(tasks={info['tasks_api']}, solutions={info['solutions_api']})")
-        if info["model_bundles"]:
-            for name in sorted(info["model_bundles"]):
-                print(f"     └─ pose bundle: {name}")
-        elif info["tasks_api"]:
-            print("     └─ ❌ no .task bundle — run: python tools/fetch_pose_model.py")
-    except ImportError:
-        print("  ❌  MediaPipe not installed")
-
+def print_status() -> bool:
+    """Check what a run needs on this machine. True when nothing required is missing."""
     import shutil
-    ffmpeg_path = shutil.which("ffmpeg")
-    print(f"  {'✅' if ffmpeg_path else '❌'}  ffmpeg (video stream) {ffmpeg_path or 'not found on PATH'}")
+    from config.experiment_config import LSTM_PATH
+    from gui.monitor import MESH
+    from pipeline import body3d, yolo_detector, yolo_pose
+    from pipeline.pose_backend import describe as describe_pose_backend
 
-    try:
-        import PyQt6  # noqa: F401
-        print("  ✅  PyQt6 (GUI dashboard)")
-    except ImportError:
-        print("  ❌  PyQt6 not installed — falls back to cv2 debug preview")
+    print("\nModels")
+    ready = True
+    for name, path in (("Step model", LSTM_PATH), ("Box finder", yolo_detector.DEFAULT_WEIGHTS),
+                       ("Skeleton for the 3D body", yolo_pose.WEIGHTS),
+                       ("Depth for the 3D body", body3d.WEIGHTS), ("3D body", MESH)):
+        problem = model_problem(Path(path))
+        ready &= not problem
+        print(f"  {'❌' if problem else '✅'}  {name:<26}{Path(path).name}{f'  {problem}' if problem else ''}")
 
-    from config.experiment_config import (
-        ENABLE_STREAMING, CNN_ENSEMBLE_ENABLED, RACK_FRAME_NORMALIZE,
-    )
-    print("\nOptional features (config defaults, all off until explicitly enabled):")
-    print(f"  streaming={ENABLE_STREAMING}  cnn_ensemble={CNN_ENSEMBLE_ENABLED}  "
-         f"rack_frame_normalize={RACK_FRAME_NORMALIZE}")
+    pose = describe_pose_backend()
+    ready &= pose["usable"]
+    fix = "" if pose["usable"] else "  no model file, run: python tools/fetch_pose_model.py"
+    print(f"  {'✅' if pose['usable'] else '❌'}  {'Body landmarks':<26}MediaPipe {pose['mediapipe_version']}{fix}")
 
-    print()
+    print("\nThis machine")
+    import torch
+    device = (torch.cuda.get_device_name(0) if torch.cuda.is_available()
+              else "Apple GPU" if torch.backends.mps.is_available() else "processor only, slower")
+    print(f"  ✅  {'3D body computed on':<26}{device}")
+    ffmpeg = shutil.which("ffmpeg")
+    print(f"  {'✅' if ffmpeg else '➖'}  {'ffmpeg':<26}{ffmpeg or 'not installed, only the video stream needs it'}")
+
+    print("\nReady." if ready else "\nNot ready: see the lines marked ❌.")
+    return ready
+
+
+def model_problem(path: Path) -> str:
+    """Why this model file cannot be used, or an empty string."""
+    if not path.is_file():
+        return "missing"
+    with path.open("rb") as f:      # a download without Git LFS leaves a short text file here
+        return "not downloaded, run: git lfs pull" if f.read(24) == b"version https://git-lfs." else ""
 
 
 if __name__ == "__main__":
@@ -320,7 +303,7 @@ Modes:
     )
     parser.add_argument("--mode", choices=["pipeline", "train", "datagen", "tuner", "status", "e2e", "sim", "sim3d"],
                         default="pipeline")
-    parser.add_argument("--camera",   type=int,  default=0)
+    parser.add_argument("--camera",   type=int,  help="Number of the camera (default: the one set on the page, else 0)")
     parser.add_argument("--activity-checkpoint", help="Preview a BAS activity classifier checkpoint for this run")
     parser.add_argument("--pose-track", type=Path, help="Calibrated multiview NPZ for the reference video")
     parser.add_argument("--start-step", type=int, help="First expected step ID for a partial video recording")
@@ -388,7 +371,7 @@ Modes:
         parser.error("--project selects a live project. Train it with train/train_lstm.py --project.")
 
     if args.mode == "status":
-        print_status()
+        sys.exit(0 if print_status() else 1)
 
     elif args.mode == "pipeline":
         project = None
@@ -437,7 +420,7 @@ Modes:
         run_data_generation(use_mock=args.mock)
 
     elif args.mode == "tuner":
-        run_hsv_tuner(args.camera)
+        run_hsv_tuner(args.camera or 0)
 
     elif args.mode == "e2e":
         from end_to_end_loop import run_loop
