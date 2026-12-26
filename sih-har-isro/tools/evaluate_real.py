@@ -61,6 +61,7 @@ from pipeline.provenance import (  # noqa: E402
     DETECTOR_KEYS, code_revision, contract_mismatch, detector_contract, sha256_file,
 )
 from pipeline.step_reader import StepReader  # noqa: E402
+from pipeline.takes import camera_dir  # noqa: E402
 
 NUM_LANDMARKS = 33
 # Landmarks whose accuracy actually matters for this protocol: the arms drive
@@ -144,7 +145,7 @@ def evaluate_take(take_dir: Path, runner: Optional[LSTMRunner],
     if not meta.get("frames_written", True):
         return None
     cam = camera or meta["cameras"][0]
-    cam_dir = take_dir / cam
+    cam_dir = camera_dir(take_dir, cam)
 
     gt_pose = np.load(cam_dir / "pose_2d.npy")
     labels = np.load(cam_dir / "labels.npy")

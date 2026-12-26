@@ -41,6 +41,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
+from pipeline.takes import camera_dir  # noqa: E402
 
 CLASSES = ["red_box", "yellow_box", "main_box"]
 
@@ -49,7 +50,7 @@ def write_labels_for_take(take_dir: Path) -> tuple[int, list[Path]]:
     meta = json.loads((take_dir / "meta.json").read_text(encoding="utf-8"))
     cam = None
     for cam_name in meta.get("cameras", []):
-        d = take_dir / cam_name
+        d = camera_dir(take_dir, cam_name)
         if d.is_dir():
             cam = d
             break
