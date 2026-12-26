@@ -108,6 +108,9 @@ class ExperimentStateMachine:
 
         logger.info("State machine initialized with %d steps.", self.total_steps)
 
+    def step(self, step_id: int) -> dict:
+        return self.steps[self._positions[step_id]]
+
     @property
     def current_step(self) -> Optional[dict]:
         if self.current_step_idx < self.total_steps:

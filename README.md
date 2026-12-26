@@ -4,7 +4,7 @@
 
 <p align="center">
   <img src="sih-har-isro/docs/readme/console.gif" alt="The console during a run: step 3 is left out, a red Hold names it, the crew goes back, and all eight steps are confirmed" width="100%">
-  <br><sub>The crew leaves out step 3. The console holds, names the missing step, sees it corrected, and carries on to 8 of 8. Double speed, footage from our digital twin.</sub>
+  <br><sub>The crew leaves out step 3. The console holds, names the missing step, sees it corrected, and carries on to 8 of 8. Double speed. The footage is from our digital twin, cut together from one run.</sub>
 </p>
 
 | Smart India Hackathon 2026 | Team Traviators |
@@ -45,7 +45,7 @@ The camera picture stays as it is, with thin skeleton lines over it. Beside it s
 |---|---|
 | <img src="sih-har-isro/docs/readme/new-experiment.png" alt="Experiment editor: one action per step, with a note whether the camera or the crew confirms it"> | <img src="sih-har-isro/docs/readme/past-runs.png" alt="List of past runs with steps, holds, length and outcome, and the events of the selected run"> |
 
-Videos to download: [a step left out and corrected](sih-har-isro/docs/videos/step_left_out_and_corrected.mp4?raw=true) · [a complete run in a spacesuit](sih-har-isro/docs/videos/complete_run_spacesuit.mp4?raw=true) · [NASA crew without a payload](sih-har-isro/docs/videos/nasa_crew_without_payload.mp4?raw=true) · [the AI-made clip](sih-har-isro/docs/videos/ai_made_spacesuit_clip.mp4?raw=true)
+Videos to download: [a step left out and corrected, with the voice](sih-har-isro/docs/videos/step_left_out_and_corrected.mp4?raw=true) · [a complete run in a spacesuit](sih-har-isro/docs/videos/complete_run_spacesuit.mp4?raw=true) · [NASA crew without a payload](sih-har-isro/docs/videos/nasa_crew_without_payload.mp4?raw=true) · [the AI-made clip](sih-har-isro/docs/videos/ai_made_spacesuit_clip.mp4?raw=true)
 
 ## How it works
 
@@ -98,7 +98,7 @@ The eight steps: approach the main box, open it, pick, examine and place the red
 | Real crew aboard the ISS | 53 of 55 | 91% |
 | Spacesuits in AI-made clips | 35 of 40 | 77% |
 
-**Speed.** 15 to 22 readings a second on a MacBook with M1 Pro, everything included. An alarm cuts off the instruction being spoken and is heard 0.2 seconds after it is raised. Not yet measured on other machines.
+**Speed.** 15 to 22 readings a second on a MacBook with M1 Pro, everything included. An alarm is heard 0.1 seconds after it is raised, or 1.2 at most when the voice is in the middle of a sentence. Not yet measured on other machines.
 
 How each number was measured, with its weak spots: [steps and boxes](sih-har-isro/docs/bas-perception.md), [3D body](sih-har-isro/docs/body-3d.md), [models and score files](sih-har-isro/models/cross_check).
 

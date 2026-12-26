@@ -278,7 +278,7 @@ MIN_BOX_AREA_PX  = 800              # Minimum contour area to consider a detecti
 
 # ── Voice Alert Settings ──────────────────────────────────────
 VOICE_ENABLED = True
-VOICE_REMINDER_INTERVAL_SEC = 20.0
+VOICE_REMINDER_INTERVAL_SEC = 10.0
 VOICE_NUMBER = 1                     # 1 to 8 of the bundled voice (models/voice). 1 and 3 are women, 2 and 4 men.
 
 # ── Log Settings ──────────────────────────────────────────────

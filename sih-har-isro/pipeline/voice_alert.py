@@ -1,7 +1,7 @@
 """Offline spoken guidance for the BAS procedure."""
 
-from collections import deque
 import logging
+import math
 from pathlib import Path
 import re
 import shutil
@@ -9,7 +9,6 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Optional
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -18,23 +17,22 @@ from config.experiment_config import VOICE_NUMBER
 logger = logging.getLogger(__name__)
 MODEL = Path(__file__).resolve().parents[1] / "models" / "voice" / "model.onnx"
 RATE = 24000                                  # samples per second of the bundled voice
+SENTENCE_END = re.compile(r"(?<=\w{4}[.!?])\s+(?![a-z\d])")               # not after "No." or "Dr."
 
 
-def _sentences(text, rewrite):
-    """What the bundled voice says for a text, sentence by sentence: "Pause." is heard while the rest is not ready yet.
+def _readable(sentence, rewrite):
+    """What the bundled voice says for a sentence. None when there is nothing to pronounce, as in "-".
     `rewrite` is the step of its reader that turns figures and units into words."""
-    for sentence in re.split(r"(?<=\w{4}[.!?])\s+(?![a-z\d])", text.strip()):         # not after "No." or "Dr."
-        words = rewrite(sentence)
-        if any(c.isalpha() and not c.isascii() for c in words):
-            # The reader leaves such letters out in silence, and so does an English system voice.
-            logger.warning("The bundled voice cannot read %r. Set voice_cue or voice.system_voice.", sentence)
-            yield "Please read the screen."
-        elif re.search("[a-zA-Z0-9]", words):         # there is something to say, unlike in a cue that is only "-"
-            yield sentence
+    words = rewrite(sentence)
+    if any(c.isalpha() and not c.isascii() for c in words):
+        # The reader leaves such letters out in silence, and so does an English system voice.
+        logger.warning("The bundled voice cannot read %r. Set voice_cue or voice.system_voice.", sentence)
+        return "Please read the screen."
+    return sentence if re.search("[a-zA-Z0-9]", words) else None
 
 
 def _load_bundled():
-    """The voice in models/voice: a function from a text to the sounds of its sentences."""
+    """The voice in models/voice: a function from a sentence to its sound."""
     import numpy as np
     import onnxruntime
     from third_party.dizione import tokenize
@@ -47,25 +45,28 @@ def _load_bundled():
     settings = {"voice": np.array([VOICE_NUMBER - 1], np.int64), "speed": np.ones(1, np.float32),
                 "pitch_shift": np.zeros(1, np.float32), "pitch_range": np.ones(1, np.float32)}
 
-    def sounds(text):
-        for sentence in _sentences(text, reader.normalizer.rewrite):
-            read = tokenize(reader.pieces(sentence))
-            audio = model.run(None, {"tokens": np.array([read.ids], np.int64),
-                                     "stress": np.array([read.stress], np.int64), **settings})[0][0]
-            audio *= .9 / np.abs(audio).max()
-            start = np.argmax(np.abs(audio) > .02)       # the model begins with 0.2 s of quiet
-            yield audio[max(0, start - RATE // 100):]
-    return sounds
+    def sound(sentence):
+        sentence = _readable(sentence, reader.normalizer.rewrite)
+        if sentence is None:
+            return None
+        read = tokenize(reader.pieces(sentence))
+        audio = model.run(None, {"tokens": np.array([read.ids], np.int64),
+                                 "stress": np.array([read.stress], np.int64), **settings})[0][0]
+        audio *= .9 / np.abs(audio).max()
+        heard = np.flatnonzero(np.abs(audio) > .02)      # the model adds 0.2 s of quiet before and 0.3 s after it
+        return audio[max(0, heard[0] - RATE // 100):heard[-1] + RATE // 10]
+    return sound
 
 
 class VoiceAlertSystem:
-    """Speak in a worker thread and keep the latest instruction ahead of stale cues."""
+    """Speak in a worker thread: finish the sentence being said, then say the newest cue."""
 
     def __init__(self, enabled: bool = True, system_voice: str | None = None):
         self.enabled = enabled
         self.system_voice = system_voice
-        self._pending = deque(maxlen=10)
-        self._saying: str | None = None       # The cue being spoken. None stops it.
+        self._next: str | None = None         # The cue that waits.
+        self.saying: str | None = None       # The cue being spoken. None stops it.
+        self._over = math.inf                 # When the sentence being spoken ends, as far as that is known.
         self._condition = threading.Condition()
         self._closed = False
         self.history: list[str] = []
@@ -91,11 +92,11 @@ class VoiceAlertSystem:
     def _bundled(self):
         try:
             import sounddevice
-            sounds = _load_bundled()
+            sound = _load_bundled()
         except Exception as exc:              # e.g. a model that Git LFS did not download, or Linux without PortAudio
             logger.warning("The bundled voice cannot be used: %s", exc)
         else:
-            yield "the bundled voice", lambda text: self._speak_bundled(sounddevice, sounds(text))
+            yield "the bundled voice", lambda sentence: self._speak_bundled(sounddevice, sound(sentence))
 
     def _backends(self):
         bundled = self._bundled()
@@ -129,23 +130,30 @@ class VoiceAlertSystem:
         except Exception as exc:
             logger.debug("Could not initialize pyttsx3: %s", exc)
         else:
-            def speak(text):                  # ponytail: an alarm waits for the end of the cue here, the driver cannot be cut from this side
+            def speak(text):                  # ponytail: an alarm waits for the end of the sentence here, the driver cannot be cut from this side
                 engine.say(text)
                 engine.runAndWait()
             yield "pyttsx3", speak
 
         yield from bundled                    # nothing more when it was the first choice
 
-    def _speak_bundled(self, sounddevice, sounds):
+    def _speak_bundled(self, sounddevice, audio):
+        if audio is None or self.saying is None:                    # nothing to pronounce, or stopped meanwhile
+            return
         if sys.platform == "darwin":          # PortAudio looks for the output once. Follow a headset plugged in since.
             sounddevice._terminate()
             sounddevice._initialize()
-        for audio in sounds:
-            if self._saying is None:
-                return
-            sounddevice.play(audio, RATE)
-            if not self._until_over(lambda: sounddevice.get_stream().active, sounddevice.stop, len(audio) / RATE + 2):
-                return
+
+        def stop():
+            for _ in range(6 * sounddevice.get_stream().active):     # fade out, a sound that breaks off clicks
+                audio[:] *= .5
+                time.sleep(.01)
+            sounddevice.stop()
+
+        length = len(audio) / RATE
+        self._over = time.monotonic() + length
+        sounddevice.play(audio, RATE)
+        self._until_over(lambda: sounddevice.get_stream().active, stop, length + 2)
 
     def _speak_native(self, text, command):
         with subprocess.Popen([*command, "--", text], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as process:
@@ -157,7 +165,7 @@ class VoiceAlertSystem:
         late = time.monotonic() + limit
         try:
             while active():
-                if self._saying is None:
+                if self.saying is None:
                     return False
                 if time.monotonic() > late:
                     raise TimeoutError("the sound did not come to an end")
@@ -167,51 +175,50 @@ class VoiceAlertSystem:
             stop()
 
     def speak(self, text: str, priority: bool = False):
-        """Record a cue and queue it for playback. A priority cue replaces what is waiting and what is being said."""
+        """Record a cue and say it when the sentence being said is over, in place of a cue that still waits and of the
+        rest of the one before. A priority cue stops a sentence that takes longer than another second."""
         with self._condition:
             if self._closed:
                 return
             self.history.append(text)
             del self.history[:-100]
             self.spoken += 1
-            if self.enabled and text != self._saying:            # a reminder does not start again what is being said
-                if priority:
-                    self._silence()
-                self._pending.append(text)
+            if text == self.saying:                             # a reminder does not start again what is being said
+                self._next = None
+            elif self.enabled:
+                if priority and self._over - time.monotonic() > 1:
+                    self.saying = None
+                self._next = text
                 self._condition.notify()
         logger.info("Voice cue: %s", text)
 
     def _silence(self):
-        """Forget the cues that wait and stop the one being said. The caller holds the lock."""
-        self._pending.clear()
-        self._saying = None
+        """Stop the cue being said and forget the one that waits. The caller holds the lock."""
+        self.saying = self._next = None
 
     def _speaker_loop(self):
-        backends = self._backends()
-        backend = next(backends, None)
-        while backend is not None:
-            name, play = backend
+        sentences = []                        # what is left to say of the cue
+        for name, play in self._backends():   # the next one goes on where one failed
             logger.info("Voice playback ready via %s", name)
-            while True:
-                with self._condition:
-                    self._saying = None
-                    self._condition.wait_for(lambda: self._closed or self._pending)
-                    if not self._pending:
-                        return
-                    text = self._saying = self._pending.popleft()
-                try:
-                    play(text)
-                except Exception as exc:
-                    logger.warning("Voice playback via %s failed: %s", name, exc)
+            try:
+                while True:
                     with self._condition:
-                        if self._saying is not None:          # not cut meanwhile, so the next voice says it
-                            self._pending.appendleft(text)
-                    break
-            backend = next(backends, None)
+                        if self._next or self.saying is None or not sentences:
+                            self.saying = None
+                            self._condition.wait_for(lambda: self._closed or self._next)
+                            if not self._next:
+                                return
+                            self.saying, self._next = self._next, None
+                            sentences = SENTENCE_END.split(self.saying.strip())
+                        self._over = math.inf
+                    play(sentences[0])
+                    del sentences[0]
+            except Exception as exc:
+                logger.warning("Voice playback via %s failed: %s", name, exc)
         logger.error("Offline speech is unavailable. Guidance is still recorded in the log.")
 
     def discard_pending(self):
-        """Drop the cues of the preceding run when a trial resets."""
+        """Be silent at once when a trial resets."""
         with self._condition:
             self._silence()
 
@@ -224,56 +231,54 @@ class VoiceAlertSystem:
             if self._thread.is_alive():
                 logger.warning("Voice playback was still active at shutdown")
 
+    # A message about a step names one number and ends with what to do now.
+
     @staticmethod
     def _cue(step: dict) -> str:
-        return step.get("voice_cue") or f"Step {step.get('number', step['id'])}. {step['name']}."
+        """The instruction, without a leading "Step 3:"."""
+        return re.sub(r"(?i)^step \d+[:.]\s*", "", step.get("voice_cue") or "") or f"{step['name']}."
 
-    def alert_experiment_start(self, first_step: Optional[dict] = None, project_name: str | None = None):
-        message = f"Starting {project_name}." if project_name else "Experiment started."
-        if first_step:
-            message += f" {self._cue(first_step)}"
-        self.speak(message, priority=True)
+    @staticmethod
+    def _number(step: dict) -> int:
+        return step.get("number", step["id"])
+
+    def alert_experiment_start(self, first_step: dict, project_name: str | None = None):
+        begin = f"Starting {project_name}" if project_name else "Experiment started"
+        self.speak(f"{begin}. {self._cue(first_step)}")
 
     def alert_repeat(self, step: dict):
-        self.speak(self._cue(step), priority=True)
+        self.speak(f"Step {self._number(step)}: {self._cue(step)}")
 
-    def alert_step_complete(self, step_id: int, next_step: Optional[dict] = None):
-        message = f"Step {step_id} confirmed."
-        if next_step:
-            message += f" Next, {self._cue(next_step)}"
-        self.speak(message, priority=True)
+    def alert_step_complete(self, step: dict, next_step: dict):
+        self.speak(f"Step {self._number(step)} confirmed. {self._cue(next_step)}")
 
-    def alert_skip(self, expected_id: int, expected_step: Optional[dict] = None):
-        instruction = self._cue(expected_step) if expected_step else f"Return to step {expected_id}."
-        self.speak(f"Pause. Step {expected_id} has not been confirmed. {instruction}", priority=True)
+    def alert_skip(self, missing: dict):
+        self.speak(f"Stop. Step {self._number(missing)} is not confirmed. {self._cue(missing)}", priority=True)
 
-    def alert_out_of_sequence(self, expected_id: int, expected_step: Optional[dict] = None):
-        instruction = self._cue(expected_step) if expected_step else f"Return to step {expected_id}."
-        self.speak(f"Pause. Action out of sequence. {instruction}", priority=True)
+    def alert_too_early(self, seen: dict, missing: dict):
+        self.speak(f"Step {self._number(seen)} is too early. {self._cue(missing)}")
 
-    def alert_step_recovered(self, step_id: int, next_step: Optional[dict]):
-        instruction = f"Next, {self._cue(next_step)}" if next_step else "The experiment is complete."
-        self.speak(f"Step {step_id} is now correct. {instruction}", priority=True)
+    def alert_out_of_sequence(self, seen: dict, expected: dict):
+        self.speak(f"Step {self._number(seen)} is already confirmed. {self._cue(expected)}")
 
-    def alert_uncertain(self, step_id: int, expected_step: Optional[dict] = None):
-        instruction = self._cue(expected_step) if expected_step else f"Check step {step_id}."
-        self.speak(f"I could not confirm the action. {instruction}")
+    def alert_waiting(self, step: dict):
+        self.speak(f"Step {self._number(step)} is still not confirmed. {self._cue(step)}")
 
     def alert_unchecked(self):
-        self.speak("Attention. Steps are not being checked. Too few pictures arrive.", priority=True)
+        self.speak("Attention. Steps are not being checked. Too few pictures arrive.")
 
     def alert_checked_again(self, step: dict):
-        self.speak(f"Steps are being checked again. {self._cue(step)}", priority=True)
+        self.speak(f"Steps are being checked again. {self._cue(step)}")
 
     def alert_experiment_complete(self):
-        self.speak("Experiment complete. All steps confirmed.", priority=True)
+        self.speak("Experiment complete. All steps confirmed.")
 
 
 if __name__ == "__main__":
     import argparse
 
     parser = argparse.ArgumentParser()
-    parser.add_argument("--text", default="Voice guidance is ready. Step 1. Approach the main box.")
+    parser.add_argument("--text", default="Voice guidance is ready. Approach the main box.")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
     voice = VoiceAlertSystem()
