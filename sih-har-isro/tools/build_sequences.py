@@ -96,6 +96,7 @@ from pipeline.pose_backend import _COMPLEXITY_TO_VARIANT, default_model_path  # 
 from pipeline.provenance import (  # noqa: E402
     DETECTOR_KEYS, code_revision, detector_contract, sha256_file, sha256_files,
 )
+from pipeline.takes import camera_dir  # noqa: E402
 
 MANIFEST_VERSION = 1
 # Cache-key fields that say WHICH weights made the detections. A pose cache
@@ -145,7 +146,7 @@ def _load_take(take_dir: Path, camera: Optional[str] = None) -> Optional[dict]:
         return None
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
     cam = camera or meta["cameras"][0]
-    cam_dir = take_dir / cam
+    cam_dir = camera_dir(take_dir, cam)
     # labels, not pose_2d: a real recorded take (tools/record_take.py) has no
     # pose ground truth and must still be buildable from MediaPipe output.
     if not (cam_dir / "labels.npy").exists():

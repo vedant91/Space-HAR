@@ -19,10 +19,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 
 import cv2
 import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from pipeline.takes import camera_dir  # noqa: E402
 
 # MediaPipe Pose topology, as (a, b) landmark index pairs.
 POSE_CONNECTIONS = [
@@ -106,13 +110,14 @@ def main():
     take = Path(args.take)
     meta = json.loads((take / "meta.json").read_text(encoding="utf-8"))
     camera = args.camera or meta["cameras"][0]
+    cam_dir = camera_dir(take, camera)
 
-    poses = np.load(take / camera / "pose_2d.npy")
-    labels = np.load(take / camera / "labels.npy")
-    payload = json.loads((take / camera / "payload.json").read_text(encoding="utf-8"))
-    frame_dir = take / camera / "frames"
+    poses = np.load(cam_dir / "pose_2d.npy")
+    labels = np.load(cam_dir / "labels.npy")
+    payload = json.loads((cam_dir / "payload.json").read_text(encoding="utf-8"))
+    frame_dir = cam_dir / "frames"
 
-    out_dir = Path(args.out) if args.out else take / camera / "overlay"
+    out_dir = Path(args.out) if args.out else cam_dir / "overlay"
     out_dir.mkdir(parents=True, exist_ok=True)
 
     for token in args.frames.split(","):

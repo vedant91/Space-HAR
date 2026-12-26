@@ -37,6 +37,7 @@ sys.path.insert(0, str(ROOT))
 from pipeline import vision_pose  # noqa: E402
 from pipeline.body3d import BONES, mesh, render_mesh  # noqa: E402
 from pipeline.body_view import MP33  # noqa: E402
+from pipeline.takes import camera_dir  # noqa: E402
 from pipeline.yolo_pose import YoloPose  # noqa: E402
 from train.train_body_lifter import rot, sample_poses  # noqa: E402
 
@@ -127,9 +128,10 @@ def from_renders(folder, stride, out, held=()):
         if "held" not in meta:
             raise SystemExit(f"{take.parent} comes from an older generator, whose joints do not match its pictures")
         for camera in meta["cameras"]:
-            poses = np.load(take.parent / camera / "pose_2d.npy").reshape(-1, 33, 4)[:, MP33[:17]]
+            cam_dir = camera_dir(take.parent, camera)
+            poses = np.load(cam_dir / "pose_2d.npy").reshape(-1, 33, 4)[:, MP33[:17]]
             for i in range(0, len(poses), stride):
-                bgr = cv2.imread(str(take.parent / camera / "frames" / f"{i:05d}.png"))
+                bgr = cv2.imread(str(cam_dir / "frames" / f"{i:05d}.png"))
                 p = np.c_[poses[i, :, :2] * bgr.shape[1::-1], 1. + (poses[i, :, 3] > .5)]
                 inside = (p[:, :2] >= 0).all(1) & (p[:, :2] < bgr.shape[1::-1]).all(1)
                 if (inside & (p[:, 2] == 2))[5:].sum() >= 4:
