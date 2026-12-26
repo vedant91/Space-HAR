@@ -21,15 +21,19 @@ import argparse
 import json
 from pathlib import Path
 import random
+import sys
 
 import numpy as np
 import torch
 from torch.nn import functional as F
-from ultralytics.data import augment
-from ultralytics.models.yolo.pose import PoseTrainer
-from ultralytics.nn import tasks
-from ultralytics.utils.loss import PoseLoss26
-from ultralytics.utils.ops import xyxy2xywh
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from pipeline.checkpoint import load_yolo_checkpoint  # noqa: E402  `pipeline` before Ultralytics
+from ultralytics.data import augment  # noqa: E402
+from ultralytics.models.yolo.pose import PoseTrainer  # noqa: E402
+from ultralytics.nn import tasks  # noqa: E402
+from ultralytics.utils.loss import PoseLoss26  # noqa: E402
+from ultralytics.utils.ops import xyxy2xywh  # noqa: E402
 
 FLIP = [0, 2, 1, 4, 3, 6, 5, 8, 7, 10, 9, 12, 11, 14, 13, 16, 15]
 SHARE = {"render": .27, "synthetic": .25, "empty": .08}     # of an epoch; real footage is the rest
@@ -85,7 +89,7 @@ def epoch_list(data, size, seed=0):
 
 def blend(start, trained, share, out):
     """Every weight `share` of the way from `start` to `trained`, saved at half precision."""
-    a, b = (torch.load(f, map_location="cpu", weights_only=False) for f in (start, trained))          # Ultralytics pickles the whole model
+    a, b = (load_yolo_checkpoint(f) for f in (start, trained))
     model, goal = ((c.get("ema") or c["model"]).float() for c in (a, b))
     goal = goal.state_dict()
     model.load_state_dict({k: torch.lerp(v, goal[k], share) if v.is_floating_point() else v for k, v in model.state_dict().items()})

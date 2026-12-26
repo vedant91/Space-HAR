@@ -234,8 +234,8 @@ def run_loop(max_iters: int = 6, skip_cnn: bool = False, quick: bool = False) ->
             lstm_val = None
             ckpt_path = Path("models/lstm_classifier.pt")
             if hyper.get("skip_lstm") and ckpt_path.exists():
-                import torch
-                ckpt = torch.load(str(ckpt_path), map_location="cpu", weights_only=False)
+                from pipeline.checkpoint import load_checkpoint
+                ckpt = load_checkpoint(ckpt_path)
                 lstm_val = float(ckpt.get("val_acc") or 0.0)
                 logger.info("[2/5] Reusing LSTM checkpoint (val_acc=%.3f)", lstm_val)
             if lstm_val is None or lstm_val < 0.90:

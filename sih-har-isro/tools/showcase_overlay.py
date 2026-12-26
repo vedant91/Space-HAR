@@ -390,8 +390,8 @@ def run(args) -> dict:
     # is the model logs/RESULTS.md measures at chance.
     model_label = "models/lstm_classifier.onnx (shipped)"
     if args.model:
-        import torch
-        val = torch.load(args.model, map_location="cpu", weights_only=False).get("val_acc", 0.0)
+        from pipeline.checkpoint import load_checkpoint
+        val = load_checkpoint(args.model).get("val_acc", 0.0)
         model_label = f"{Path(args.model).name} (val {val:.2f})"
     model_label += f"  |  {pipe.feature_layout}, {1000.0 * pipe.sample_every / 30:.0f} ms samples"
     if args.rack_normalize:

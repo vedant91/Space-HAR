@@ -25,6 +25,7 @@ from config.experiment_config import (
     LSTM_PATH,
     SEQUENCE_WINDOW,
 )
+from pipeline.checkpoint import load_checkpoint
 from pipeline.hsv_detector import HSVBoxDetector
 from pipeline.state_machine import ExperimentStateMachine
 from simulation.renderer import render_protocol, render_step_clip
@@ -69,7 +70,7 @@ def evaluate_lstm_arrays(X: np.ndarray, y: np.ndarray, model_path: str = LSTM_PA
         return {"lstm_test_acc": 0.0, "n": 0, "error": "missing model"}
     from train.train_lstm import HARLSTMClassifier
 
-    ckpt = torch.load(model_path, map_location="cpu", weights_only=False)
+    ckpt = load_checkpoint(model_path)
     model = HARLSTMClassifier(
         feature_dim=ckpt["feature_dim"],
         hidden_size=ckpt["hidden_size"],

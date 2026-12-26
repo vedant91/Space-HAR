@@ -49,6 +49,7 @@ from config.experiment_config import (
 )
 from config.project import Project
 from config.procedure import ACTIONS
+from pipeline.checkpoint import load_checkpoint
 from pipeline.procedure import ProcedureVerifier
 from pipeline.rack_frame import RackFrameNormalizer
 from pipeline.features import (
@@ -646,7 +647,7 @@ class HARPipeline:
     def _load_explicit_lstm(self, path: str):
         """Serve a chosen .pt (PyTorch) under the contract it records."""
         from train.train_lstm import HARLSTMClassifier
-        ckpt = torch.load(path, map_location="cpu", weights_only=False)
+        ckpt = load_checkpoint(path)
         label_map = {int(k): int(v) for k, v in ckpt.get("idx_to_label", {}).items()}
         if self.project is not None:
             if not self.project.library:
@@ -700,7 +701,7 @@ class HARPipeline:
         ckpt = None
         if Path(LSTM_PATH).exists():
             try:
-                ckpt = torch.load(LSTM_PATH, map_location="cpu", weights_only=False)
+                ckpt = load_checkpoint(LSTM_PATH)
                 raw_map = ckpt.get("idx_to_label", {})
                 self._lstm_label_map = {int(k): int(v) for k, v in raw_map.items()}
             except Exception as e:
@@ -785,7 +786,7 @@ class HARPipeline:
             # only the .pt checkpoint carries train_cnn.py's label_map.
             if Path(CNN_MODEL_PATH).exists():
                 try:
-                    ckpt = torch.load(CNN_MODEL_PATH, map_location="cpu", weights_only=False)
+                    ckpt = load_checkpoint(CNN_MODEL_PATH)
                     raw_map = ckpt.get("label_map", {})  # {step_id: class_idx}
                     self._cnn_idx_to_step = {int(v): int(k) for k, v in raw_map.items()}
                 except Exception as e:

@@ -77,10 +77,11 @@ class LSTMRunner:
 
     def __init__(self, model_path: str, runtime_backend: str = "none"):
         import torch
+        from pipeline.checkpoint import load_checkpoint
         from train.train_lstm import HARLSTMClassifier
 
         self.torch = torch
-        ckpt = torch.load(model_path, map_location="cpu", weights_only=False)
+        ckpt = load_checkpoint(model_path)
         # runtime_backend is the pose stage this run scores through: "none"
         # (MediaPipe, OptimizedMPWrapper) or the trained HMR backend, see
         # build_sequences.HMR_TRAIN_BACKEND (--pose-source hmr).
