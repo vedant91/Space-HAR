@@ -29,7 +29,8 @@ import numpy as np
 
 APP = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(APP))
-import pipeline  # noqa: E402,F401  restricted model loading, set before Ultralytics is imported
+# Restricted model loading: `pipeline` sets it, and has to come before Ultralytics.
+import pipeline  # noqa: E402,F401
 
 CLASSES = ("red_box", "yellow_box")
 PROMPTS = ("red box", "yellow box")

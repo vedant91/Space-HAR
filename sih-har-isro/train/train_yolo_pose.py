@@ -28,7 +28,8 @@ import torch
 from torch.nn import functional as F
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from pipeline.checkpoint import load_yolo_checkpoint  # noqa: E402  `pipeline` before Ultralytics
+# `pipeline` comes before Ultralytics, for its restricted model loading.
+from pipeline.checkpoint import load_yolo_checkpoint  # noqa: E402
 from ultralytics.data import augment  # noqa: E402
 from ultralytics.models.yolo.pose import PoseTrainer  # noqa: E402
 from ultralytics.nn import tasks  # noqa: E402

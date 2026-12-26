@@ -36,7 +36,8 @@ from typing import Dict, List, Optional
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-import pipeline  # noqa: E402,F401  restricted model loading, set before Ultralytics is imported
+# Restricted model loading: `pipeline` sets it, and has to come before Ultralytics.
+import pipeline  # noqa: E402,F401
 NAMES = ["red_box", "yellow_box", "main_box"]
 
 

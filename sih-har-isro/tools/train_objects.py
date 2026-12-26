@@ -27,7 +27,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
-import pipeline  # noqa: E402,F401  restricted model loading, set before Ultralytics is imported
+# Restricted model loading: `pipeline` sets it, and has to come before Ultralytics.
+import pipeline  # noqa: E402,F401
 
 BASE = REPO / "models" / "yolo11n.pt"
 RECOMMENDED = 50

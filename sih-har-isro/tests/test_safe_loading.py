@@ -50,7 +50,8 @@ def test_yolo_runs_no_pickled_code(booby_trap):
         [sys.executable, "-c", "import sys, pipeline; from ultralytics import YOLO; YOLO(sys.argv[1])", str(path)],
         cwd=REPO, env=env, capture_output=True, text=True, timeout=300)
     assert not marker.exists()
-    assert run.returncode != 0 and "TypeError" in run.stderr, run.stderr
+    assert run.returncode != 0, run.stderr
+    assert "TypeError" in run.stderr, run.stderr
 
 
 def test_no_script_can_load_unrestricted():
