@@ -121,13 +121,13 @@ def test_a_lost_camera_stays_the_last_word_when_something_fails_after_it(make, p
     assert live.voice.history[-1] == LOST
 
 
-def test_the_crew_hears_that_the_camera_could_not_even_be_opened(make, page):
+def test_a_run_that_could_not_even_start_is_not_told_as_one_that_stopped(make, page):
     camera = Camera()
     camera.isOpened = lambda: False
     live = make(camera, monitor=page)
     with pytest.raises(RuntimeError, match="could not be opened"):
         live.run()
-    assert live.voice.history == ["Attention. Monitoring has stopped. Steps are no longer checked."]
+    assert live.voice.history == ["Attention. Monitoring could not start. Steps are not being checked."]
     assert page.sent[-1]["phase"] == "error"
 
 

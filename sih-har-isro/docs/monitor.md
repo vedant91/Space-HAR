@@ -63,6 +63,7 @@ The voice says the same:
 | "Step 2 is already confirmed. Examine the red box." | A finished step is done again |
 | "Step 4 is still not confirmed. Examine the red box." | There was nothing new to say for 10 seconds (see Settings) |
 | "Attention. Monitoring has stopped. Steps are no longer checked." | The program itself has failed: see **Fault** above |
+| "Attention. Monitoring could not start. Steps are not being checked." | The camera or the video cannot be opened |
 
 It finishes its sentences. Only an alarm may stop a long one: [the rules](project-setup.md#choose-the-voice).
 
