@@ -1,3 +1,4 @@
+import inspect
 import os
 import queue
 import sys
@@ -293,6 +294,15 @@ def test_a_sentence_is_finished_and_then_comes_the_newest_message(system_voice):
         finish(voice)
 
 
+def test_only_the_alarm_that_opens_a_hold_may_stop_a_sentence(monkeypatch):
+    voice, may = VoiceAlertSystem(enabled=False), []
+    monkeypatch.setattr(voice, "speak", lambda text, priority=False: may.append(name) if priority else None)
+    for name in [n for n in dir(voice) if n.startswith("alert_")]:
+        alert = getattr(voice, name)
+        alert(*[EXPERIMENT_STEPS[0]] * len(inspect.signature(alert).parameters))
+    assert may == ["alert_skip"]
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="only macOS asks PortAudio again")
 def test_the_voice_follows_a_headset_plugged_in_during_the_run(bundled):
     voice = VoiceAlertSystem()
@@ -329,6 +339,40 @@ def test_switching_the_voice_off_or_starting_again_ends_the_cue_being_spoken(sys
         assert gone(process)
     finally:
         finish(voice)
+
+
+def test_the_last_message_is_heard_to_its_end_also_after_a_long_sentence(monkeypatch):
+    begun, heard = threading.Event(), []
+
+    def say(sentence):                                      # without a sound, 200 characters a second
+        begun.set()
+        time.sleep(len(sentence) / 200)
+        heard.append(sentence)
+    monkeypatch.setattr(VoiceAlertSystem, "_backends", lambda self: iter([("no sound", say)]))
+    instruction = "Take the pipette and put five microliters into every second well" + ", then into the next" * 12 + "."
+    voice = VoiceAlertSystem()
+    voice.speak(f"{instruction} This is out of date by then.")
+    assert begun.wait(5)
+    voice.speak("Attention. Steps are no longer checked.")
+    voice.close(timeout=1)                                  # the instruction alone takes longer
+    assert heard == [instruction, "Attention.", "Steps are no longer checked."]
+
+
+def test_a_voice_that_hangs_is_waited_for_once(monkeypatch):
+    """The web console closes a run a second time, and only then can the next one start."""
+    go_on = threading.Event()
+    monkeypatch.setattr(VoiceAlertSystem, "_backends", lambda self: iter([("hangs", lambda sentence: go_on.wait(30))]))
+    voice = VoiceAlertSystem()
+    voice.speak("Stop.")
+    try:
+        took = []
+        for _ in range(2):
+            start = time.monotonic()
+            voice.close(timeout=1)
+            took.append(time.monotonic() - start)
+    finally:
+        go_on.set()
+    assert 1 <= took[0] < 10 and took[1] < 1
 
 
 def test_a_reminder_of_what_is_being_said_does_not_start_it_again(system_voice):

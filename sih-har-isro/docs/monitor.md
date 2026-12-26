@@ -28,12 +28,14 @@ The bar at the top answers one question: is the experiment going right?
 | **Hold** (red) | A step was left out. It says which one to go back to, and stays until that step is done |
 | **Not checking** (red) | Fewer than 4 pictures a second are analysed (8 with markers), or none for three seconds |
 | **Camera lost** (red) | The camera has stopped sending pictures, and the run has ended. Check the cable, then press **Use camera** |
+| **Fault** (red) | The program itself has failed, and the run has ended. It says why. Press **Restart** to begin again |
 | **Complete** (green) | All steps are confirmed, with the number of holds that had to be corrected |
 
-While it says **Not checking** or **Camera lost**, no step is confirmed and no alarm raised. The voice and the
-log say so too, unless the analysis itself hangs: then only this page can. **Not checking** goes on by itself at
-5 pictures a second (10 with markers), and a step done in the meantime has to be shown again. Close other
-programs, or check the camera. After **Camera lost** the experiment starts again from the first step.
+While it says **Not checking**, **Camera lost** or **Fault**, no step is confirmed and no alarm raised. The voice
+and the log say so too, unless the analysis hangs or cannot be loaded: then only this page can. **Not checking**
+goes on by itself at 5 pictures a second (10 with markers), and a step done in the meantime has to be shown
+again. Close other programs, or check the camera. After **Camera lost** or **Fault** the experiment starts again
+from the first step.
 
 Beside it: running time, recording, network stream, voice, and how many pictures a second were analysed
 over the last three seconds.
@@ -60,6 +62,7 @@ The voice says the same:
 | "Step 6 is too early. Examine the red box." | The crew still goes on without it |
 | "Step 2 is already confirmed. Examine the red box." | A finished step is done again |
 | "Step 4 is still not confirmed. Examine the red box." | There was nothing new to say for 10 seconds (see Settings) |
+| "Attention. Monitoring has stopped. Steps are no longer checked." | The program itself has failed: see **Fault** above |
 
 It finishes its sentences. Only an alarm may stop a long one: [the rules](project-setup.md#choose-the-voice).
 

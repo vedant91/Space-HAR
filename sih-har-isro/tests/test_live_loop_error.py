@@ -1,41 +1,128 @@
-"""An error in the live loop must not cost the recording or leave a window that looks alive."""
+"""An error in the live loop must not cost the recording, leave a window that looks alive or leave the crew unwarned."""
 import queue
 import signal
 import threading
+import time
 
 import cv2
 import numpy as np
 import pytest
 
 import pipeline.har_pipeline as har_pipeline
+from config.experiment_config import STEP_ALARM_FRAMES
+from gui.console import Console
+from gui.monitor import Monitor
+from pipeline.voice_alert import SENTENCE_END, VoiceAlertSystem
+
+FAULT = "Attention. Monitoring has stopped. Steps are no longer checked."
 
 
-@pytest.mark.parametrize("error", [TypeError("a fault"), KeyboardInterrupt()], ids=["fault", "ctrl_c"])
-def test_a_broken_off_live_loop_keeps_the_recording_and_is_reported(error, tmp_path, monkeypatch, tiny_lstm_ckpt):
-    video = cv2.VideoWriter(str(tmp_path / "camera.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), 30, (320, 180))
+@pytest.fixture
+def make(tmp_path, monkeypatch, tiny_lstm_ckpt):
+    """A run of a film of twelve pictures. `then` happens while the eighth is analysed."""
+    film = cv2.VideoWriter(str(tmp_path / "camera.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), 30, (320, 180))
     for shade in range(12):
-        video.write(np.full((180, 320, 3), shade * 20, np.uint8))
-    video.release()
+        film.write(np.full((180, 320, 3), shade * 20, np.uint8))
+    film.release()
     monkeypatch.setattr(har_pipeline, "LOCAL_RECORDING_DIR", str(tmp_path / "recordings"))
-    window, seen = queue.Queue(), []
-    live = har_pipeline.HARPipeline(source=str(tmp_path / "camera.mp4"), gui_queue=window, enable_voice=False,
-                                    lstm_path=str(tiny_lstm_ckpt("model.pt", feature_layout="pose132+obj11")))
 
-    def fails_on_the_eighth_frame(frame, timings=None):
-        seen.append(frame)
-        if len(seen) == 8:
-            raise error
-        return [], np.zeros(132, np.float32)
+    def make(then, **options):
+        seen, live = [], har_pipeline.HARPipeline(source=str(tmp_path / "camera.mp4"), every_frame=True, **options,
+                                                  lstm_path=str(tiny_lstm_ckpt("model.pt", feature_layout="pose132+obj11")))
 
-    monkeypatch.setattr(live, "_perceive", fails_on_the_eighth_frame)
-    with pytest.raises(type(error)):          # still ends up in the console
+        def perceive(frame, timings=None):
+            seen.append(frame)
+            if len(seen) == 8:
+                then(live)
+            return [], np.zeros(132, np.float32)
+        monkeypatch.setattr(live, "_perceive", perceive)
+        return live
+    return make
+
+
+def fail(*args, **options):
+    raise TypeError("a fault")
+
+
+def ctrl_c(live):
+    raise KeyboardInterrupt
+
+
+def stop_and_fail(live):
+    live.stop()
+    fail()
+
+
+def confirm_all_steps_and_fail(live):
+    for step in range(1, 9):
+        for _ in range(STEP_ALARM_FRAMES):
+            live.state_machine.feed_prediction(step, .95, entropy=.1)
+    assert live.state_machine.experiment_complete
+    fail()
+
+
+def fail_to_close(live):
+    """The film plays to its end."""
+    live.voice.close = fail
+
+
+@pytest.mark.parametrize("error, broken", [(TypeError("a fault"), None), (KeyboardInterrupt(), None),
+                                           (TypeError("a fault"), "speak"), (TypeError("a fault"), "close")],
+                         ids=["fault", "ctrl_c", "and the voice cannot speak", "and the voice cannot be closed"])
+def test_a_broken_off_live_loop_keeps_the_recording_and_is_reported(error, broken, tmp_path, make):
+    window = queue.Queue()
+
+    def then(live):
+        if broken:
+            setattr(live.voice, broken, lambda *args, **options: 1 / 0)
+        raise error
+    live = make(then, gui_queue=window, enable_voice=False)
+    with pytest.raises(type(error)) as raised:             # still ends up in the console
         live.run()
+    assert raised.value is error
 
     (recording,) = (tmp_path / "recordings").glob("*.mp4")
     assert cv2.VideoCapture(str(recording)).get(cv2.CAP_PROP_FRAME_COUNT) >= 8
     assert list(window.queue)[-1] == ("stopped", repr(error))
     log = open(live.exp_logger.get_log_path(), encoding="utf-8").read()
     assert f"Monitoring stopped: {error!r}" in log and "Steps Completed: 0/8 | Outcome: INCOMPLETE" in log
+
+
+@pytest.mark.parametrize("display", ["web", "qt", "headless"])
+def test_the_crew_hears_all_of_the_message_and_the_display_does_not_wait_for_it(display, tmp_path, monkeypatch, make):
+    page, window, broken, heard = Monitor(port=0, console=Console(file=tmp_path / "settings.json")), queue.Queue(), threading.Event(), []
+    options, shown = {
+        "web": (dict(monitor=page), lambda: page._state.get("error") == "Monitoring stopped. a fault" and page._state["events"][-1]["kind"] == "stopped"),
+        "qt": (dict(gui_queue=window), lambda: window.queue[-1] == ("stopped", "TypeError('a fault')")),
+        "headless": (dict(headless=True), lambda: True)}[display]
+
+    def say(sentence):                                     # without a sound
+        assert broken.wait(20)                             # "Experiment started." is being said when it happens
+        time.sleep(.1)
+        heard.append((sentence, shown()))
+    monkeypatch.setattr(VoiceAlertSystem, "_backends", lambda self: iter([("no sound", say)]))
+
+    def then(live):
+        broken.set()
+        fail()
+    try:
+        with pytest.raises(TypeError, match="a fault"):
+            make(then, enable_voice=True, **options).run()
+    finally:
+        page.close()
+    assert heard[0][0] == "Experiment started."
+    assert heard[-3:] == [(sentence, True) for sentence in SENTENCE_END.split(FAULT)]
+
+
+@pytest.mark.parametrize("then", [ctrl_c, stop_and_fail, confirm_all_steps_and_fail, fail_to_close, lambda live: None],
+                         ids=["ctrl_c", "stopped", "all steps confirmed", "the film ends, closing fails", "the film ends"])
+def test_an_expected_end_is_not_announced_as_a_fault(then, make):
+    live = make(then, enable_voice=False, headless=True)
+    try:
+        live.run()
+    except (KeyboardInterrupt, TypeError):
+        pass
+    assert live.voice.history[0].startswith("Experiment started.") and FAULT not in live.voice.history
 
 
 def test_recording_stream_and_voice_change_while_it_runs(tmp_path, monkeypatch, tiny_lstm_ckpt):

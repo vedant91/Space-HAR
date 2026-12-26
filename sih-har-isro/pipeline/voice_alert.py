@@ -223,13 +223,15 @@ class VoiceAlertSystem:
             self._silence()
 
     def close(self, timeout: float = 15):
+        """Finish the sentence being said and say the cue that waits. `timeout`: seconds to wait for the latter."""
         with self._condition:
             self._closed = True
             self._condition.notify()
         if self._thread is not None:
-            self._thread.join(timeout)
+            self._thread.join(timeout + len(self.saying or "") / 10)         # no voice reads as slowly as that
             if self._thread.is_alive():
                 logger.warning("Voice playback was still active at shutdown")
+                self._thread = None                         # it hangs: whoever closes again need not wait again
 
     # A message about a step names one number and ends with what to do now.
 
@@ -269,6 +271,9 @@ class VoiceAlertSystem:
 
     def alert_camera_lost(self):
         self.speak("Attention. The camera has stopped. Steps are no longer checked.")
+
+    def alert_stopped(self):
+        self.speak("Attention. Monitoring has stopped. Steps are no longer checked.")
 
     def alert_checked_again(self, step: dict):
         self.speak(f"Steps are being checked again. {self._cue(step)}")
