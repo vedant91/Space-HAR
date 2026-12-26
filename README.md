@@ -74,7 +74,7 @@ The eight steps: approach the main box, open it, pick, examine and place the red
 
 **Training data.** There is no public footage of this experiment, so we built the rack, the boxes and the crew in Blender. Each picture comes with exact joints, boxes and steps. The crew leans, lies sideways and hangs upside down.
 
-<p align="center"><img src="sih-har-isro/docs/sih-architecture/assets/blender_frame.png" alt="A rendered training picture: a suited astronaut at the payload rack" width="46%"></p>
+<p align="center"><img src="sih-har-isro/docs/sih-architecture/assets/twin_frame.jpg" alt="A rendered picture: a suited astronaut holds the yellow box at the payload rack" width="46%"></p>
 
 ## Results
 
