@@ -72,3 +72,20 @@ def test_missing_glove_and_wrong_paint():
     assert "red" not in model.tags.tracks
     model.reset()
     assert not model.tags.tracks
+
+
+def test_markers_need_more_readings_than_the_step_model():
+    """A gap over 0.16 s forgets a movement: at 7 a second hardly any is recognised, and the monitor must say so."""
+    from pipeline.har_pipeline import HARPipeline
+    p = HARPipeline(project=PROJECT, headless=True, enable_voice=False, enable_recording=False, use_threaded=False)
+    try:
+        for rate, enough in ((7, False), (10, True)):
+            start = p._viz_t
+            for i in range(1, 5 * rate):
+                p._ingest(None, start + i / rate)
+            assert p._gui_status()["checking"] is enough
+            p.transfer.observe = lambda t: ("pick_red", .95)
+            p._ingest(None, p._viz_t + 1 / rate)
+            assert p.state_machine.expected_step_id == 1 + enough
+    finally:
+        p.close()

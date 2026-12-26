@@ -196,6 +196,11 @@ SAMPLE_EVERY = 3
 # A gap longer than this between consecutive frames clears the window and
 # warms up again, rather than inventing motion across it.
 MAX_FRAME_GAP_S = 0.5
+# Readings a second that the step check needs, over the last three seconds. With fewer, no step is confirmed and no
+# alarm raised, and the program says so. It goes on at a quarter more, so that it does not flicker at the limit.
+# In replays of 28 rendered runs the check was right down to 3 a second and broke at 2.5
+# (docs/bas-perception.md, "How many readings a second").
+MIN_READINGS_PER_S = 4
 SKELETON_FEATURES = 33 * 4  # MediaPipe: 33 landmarks × (x, y, z, visibility) — the POSE contract
 # Object channels appended after the pose: 3 boxes (red, yellow, main) x
 # (cx, cy, visible) + left/right wrist distance to the nearest visible box.

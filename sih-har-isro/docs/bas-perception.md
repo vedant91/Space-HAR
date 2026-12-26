@@ -102,6 +102,41 @@ python tools/evaluate_system.py runs/crew_train --out runs/crew_steps/score_all.
 
 Sets 2 and 3: `--val-takes 3,6,12,16,24,29` and `2,5,14,17,25,31`.
 
+## How many readings a second, 26 December 2026
+
+The step model learned at ten pictures a second. A slow or busy computer reads fewer. To see
+what that does, the stored poses and boxes of all 28 `runs/crew_train` takes were replayed
+with readings left out, up to 30% uneven, six times at each rate:
+
+| Readings a second | Runs in order followed to the end | Runs in order with a false alarm | Alarm in runs that leave steps out |
+|---|---:|---:|---:|
+| 1.5 | 0 of 144 | 0 | 0 of 24 |
+| 2 | 0 of 144 | 16 | 0 of 24 |
+| 2.5 | 114 of 144 | 29 | 20 of 24 |
+| 3, 3.5, 4 and 6 | 144 of 144 | 1 at each | 24 of 24 |
+| 8 and 10 | 144 of 144 | 0 | 24 of 24 |
+
+No step was confirmed before it began, at any rate. The object check found 83% of the picks at 3
+readings a second, 88% at 5, 91% at 10 and 11% at 2. The marker check, on its sample video, knew all
+6 movements from 9 a second on, 5.2 at 8, 1.6 at 7 and none at 5.
+
+So the program stops judging steps below 4 readings a second (`MIN_READINGS_PER_S`), below 8 with
+markers, counted over the last three seconds. It goes on at a quarter more. Meanwhile it confirms
+nothing, raises no alarm, and says so on the console, by voice and in the log. In 420 replays at 1.5
+to 3.5 a second the finished program confirmed nothing wrongly and raised no alarm. In 364 replays at
+4.5 to 10 it never stopped, followed every run in order to the end, and raised the alarm in every run
+that leaves steps out.
+
+**The sample with step 3 left out is harder than a real mistake.** It is cut together from one complete
+run. Right after the cut the red box lies where only the steps left out could have put it; when the
+crew really leaves them out, it is still in the main box. The sample was played at full speed as it is
+and with 23 slight changes: light up to 10%, position up to 1%, compressed again. The program confirmed
+step 3 wrongly in 18 of the 24. In the same 24 versions of `take_0033`, whose crew really does steps 6
+to 8 before 3 to 5, it did so in 0 and raised the alarm in all. The step model trained on neither.
+
+Weak spots: renders only; 22 of the 28 takes were in the step model's training; the poses were
+found on every picture and only then thinned out.
+
 ## Which skeleton the decisions should read, 23 December 2026
 
 **Synthetic renders only (corrected suit), development takes.** The live pose stage

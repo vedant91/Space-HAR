@@ -68,7 +68,7 @@ flowchart LR
 1. **Look.** Ten times a second it takes the positions of the arms and of the three boxes: red, yellow and the main case.
 2. **Forget the floor.** Weightless crew have no "up". Positions are measured from the payload case.
 3. **Name the step.** A network with memory (a bidirectional LSTM with attention, 4.1 million weights) reads the last three seconds. When it is not sure, or the case is not in view, it names nothing.
-4. **Check the order.** Five sure readings in a row confirm the expected step. If a later step is seen for 1.5 seconds instead, the program holds, says which step is missing, and waits until it is done.
+4. **Check the order.** Five sure readings start the expected step, five more confirm it. If a later step is seen for 1.5 seconds instead, the program holds, says which step is missing, and waits until it is done.
 
 The eight steps: approach the main box, open it, pick, examine and place the red box, then pick, examine and place the yellow box.
 
@@ -154,7 +154,7 @@ The stream needs [ffmpeg](https://ffmpeg.org). [Everything the console can do](s
 
 - **No real recording of the whole experiment exists yet.** The step scores come from renders. On AI-made clips the program mostly stays silent: it named the right step in 55 of 235 readings and a wrong one in 33.
 - **A short step that is left out can go unnoticed.** One of three such runs was missed: "examine" was skipped, and the model believed it had seen it.
-- **It needs 10 readings a second.** On a slower or busy computer it can confirm a step that was left out. In replays of the sample at 4 to 8 readings a second 9 of 16 did, at 10 to 30 none of 12. The console shows the rate under Analysis.
+- **Below 4 readings a second it stops checking** (below 8 in experiments with markers), because its answers get unreliable there. The console turns red and the voice says so. It goes on by itself at 5 (10 with markers). [How the limit was measured](sih-har-isro/docs/bas-perception.md#how-many-readings-a-second-26-december-2026).
 - **Depth comes from one camera.** The 3D body is an estimate, and it is for display. It does not decide about steps.
 - **An AI model placed the joint labels for the real and AI-made clips,** not a person.
 - Figures from before 22 December 2026, in older documents and slides, are withdrawn. The renderer had a fault then: [what went wrong](sih-har-isro/docs/object-carry.md).

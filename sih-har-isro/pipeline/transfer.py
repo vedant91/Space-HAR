@@ -92,6 +92,8 @@ def evidence(label, f):
 
 
 class Transfer:
+    MIN_READINGS_PER_S = 8                                # with fewer, gaps over .16 s forget most movements
+
     def __init__(self, path):
         import torch
         data = torch.load(path, map_location="cpu", weights_only=True)
