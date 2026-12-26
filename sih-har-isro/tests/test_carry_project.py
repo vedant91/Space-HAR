@@ -127,6 +127,25 @@ def test_pipeline_confirms_steps_from_events_and_holds_on_wrong_order(tmp_path, 
         p.close()
 
 
+def test_nothing_is_confirmed_on_too_few_readings(tmp_path, monkeypatch):
+    import pipeline.carry as carry
+    from pipeline.har_pipeline import HARPipeline
+
+    monkeypatch.setattr(carry, "ObjectDetector", FakeDetector)
+    (tmp_path / "move-computer.detector.pt").write_bytes(b"x")
+    p = HARPipeline(project=load_project(write(tmp_path)), headless=True, enable_voice=False, enable_recording=False, use_threaded=False)
+    try:
+        for i, x in enumerate([*[.25] * 12, *np.linspace(.25, .75, 15), *[.75] * 12]):       # lies in a, is carried, lies in b
+            hand = np.zeros((33, 4), np.float32)
+            hand[13:23] = [x, .55, 0, 1] if 12 <= i < 27 else [.05, .05, 0, 1]
+            p._prev_dets, p._observed_pose = [box("computer", x, .55)], hand.reshape(-1)
+            p._ingest(np.zeros(143, np.float32), i / 3)
+        assert p.state_machine.expected_step_id == 1
+        assert not p._gui_status()["checking"]
+    finally:
+        p.close()
+
+
 def test_object_detector_refuses_weights_missing_an_object(tmp_path):
     from pipeline.carry import ObjectDetector
     with pytest.raises(FileNotFoundError, match="Train it"):

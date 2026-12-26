@@ -259,6 +259,12 @@ class VoiceAlertSystem:
         instruction = self._cue(expected_step) if expected_step else f"Check step {step_id}."
         self.speak(f"I could not confirm the action. {instruction}")
 
+    def alert_unchecked(self):
+        self.speak("Attention. Steps are not being checked. Too few pictures arrive.", priority=True)
+
+    def alert_checked_again(self, step: dict):
+        self.speak(f"Steps are being checked again. {self._cue(step)}", priority=True)
+
     def alert_experiment_complete(self):
         self.speak("Experiment complete. All steps confirmed.", priority=True)
 

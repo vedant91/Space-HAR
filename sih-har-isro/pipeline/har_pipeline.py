@@ -37,7 +37,7 @@ import torch
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from config.experiment_config import (
     CAMERA_INDEX, FRAME_WIDTH, FRAME_HEIGHT, FPS,
-    PROCESS_EVERY_N_FRAMES, SEQUENCE_WINDOW,
+    PROCESS_EVERY_N_FRAMES, SEQUENCE_WINDOW, MIN_READINGS_PER_S,
     LSTM_PATH, CNN_MODEL_PATH, CNN_ONNX_PATH, LSTM_ONNX_PATH, LSTM_USE_ONNX,
     VOICE_ENABLED, VOICE_REMINDER_INTERVAL_SEC, STREAM_HOST, STREAM_PORT, ENABLE_STREAMING, LOCAL_RECORDING_DIR,
     STEP_CONFIDENCE_THRESHOLD, SKELETON_FEATURES,
@@ -167,6 +167,8 @@ class ThreadedInference:
 
 # Width of the monitor side panel _annotate_frame() appends to the camera view.
 SIDE_PANEL_W = 420
+# Readings a second are counted over the time the step model looks back: 3 s.
+RATE_SPAN_S = SEQUENCE_WINDOW * SAMPLE_EVERY / FPS
 # Torso + limbs: the joints whose visibility decides if a 3D pose is usable.
 _CORE_JOINTS = [0, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28]
 
@@ -418,6 +420,9 @@ class HARPipeline:
         if project and project.library == "transfer":
             from pipeline.transfer import Transfer
             self.transfer = Transfer(project.checkpoint)
+        self._least_rate = self.transfer.MIN_READINGS_PER_S if self.transfer else MIN_READINGS_PER_S
+        self.rate = None                                  # readings a second, from their own times
+        self._read_at, self._unchecked_since = deque(), None                 # see _enough_readings()
         self._reminder_interval = project.reminder_seconds if project else VOICE_REMINDER_INTERVAL_SEC
         self._guidance_started = False
         self._guidance_time = None
@@ -798,15 +803,15 @@ class HARPipeline:
 
     # ── Callbacks ─────────────────────────────────────────────────────────────
 
-    def _bind_callbacks(self):
-        sm = self.state_machine
+    def _publish(self, event, payload):
+        if self.gui_queue:
+            try:
+                self.gui_queue.put_nowait((event, payload))
+            except queue.Full:
+                pass
 
-        def publish(event, payload):
-            if self.gui_queue:
-                try:
-                    self.gui_queue.put_nowait((event, payload))
-                except queue.Full:
-                    pass
+    def _bind_callbacks(self):
+        sm, publish = self.state_machine, self._publish
 
         def on_step_started(rec: StepRecord):
             self.exp_logger.log_step_start(rec.step_id, rec.name, rec.confidence)
@@ -889,7 +894,7 @@ class HARPipeline:
     def _guide_waiting(self, t: float):
         """Repeat the expected action when a step has gone unconfirmed for a while."""
         step = self.state_machine.current_step
-        if not self._guidance_started or step is None or not self._reminder_interval:
+        if not self._guidance_started or step is None or not self._reminder_interval or self._unchecked_since is not None:
             return
         if (self._guidance_time is None or t < self._guidance_time
                 or self._guidance_cue != self.voice.spoken):
@@ -1002,15 +1007,11 @@ class HARPipeline:
         """Log a disagreement between two individually confident models."""
         expected = self.state_machine.expected_step_id
         self.exp_logger.log_uncertain(expected, lstm_step, cnn_step, lstm_conf, cnn_conf)
-        if self.gui_queue:
-            try:
-                self.gui_queue.put_nowait(("uncertain", {
-                    "expected_step_id": expected,
-                    "lstm_step": lstm_step, "lstm_confidence": lstm_conf,
-                    "cnn_step": cnn_step, "cnn_confidence": cnn_conf,
-                }))
-            except queue.Full:
-                pass
+        self._publish("uncertain", {
+            "expected_step_id": expected,
+            "lstm_step": lstm_step, "lstm_confidence": lstm_conf,
+            "cnn_step": cnn_step, "cnn_confidence": cnn_conf,
+        })
 
     def _predict_and_feed_state_machine(self) -> tuple[int, float]:
         """
@@ -1041,6 +1042,36 @@ class HARPipeline:
         self.state_machine.feed_prediction(fused_step, fused_conf)
         return fused_step, fused_conf
 
+    def _enough_readings(self, t: float) -> bool:
+        """Whether the last three seconds brought enough readings to judge steps by. Everybody is told when that
+        changes: a check that stands still must not look like one that finds nothing wrong."""
+        times = self._read_at
+        times.append(t)
+        while len(times) > 1 and times[1] <= t - RATE_SPAN_S:                # the one before stays: a long gap counts in full
+            times.popleft()
+        span, since, step = t - times[0], self._unchecked_since, self.state_machine.current_step
+        if span > 0:
+            self.rate = round((len(times) - 1) / span, 1)
+        if step is None:
+            self._unchecked_since = None                  # nothing is left to check
+        elif span >= RATE_SPAN_S:
+            if since is None and self.rate < self._least_rate:
+                self._unchecked_since, self._last_pred = t, (0, 0.0)
+                self.state_machine.clear_evidence()
+                self._tell_check("check_paused", f"Steps are not being checked: only {self.rate} pictures a second are "
+                                                 f"analysed, at least {self._least_rate} are needed.")
+                self.voice.alert_unchecked()
+            elif since is not None and self.rate >= 1.25 * self._least_rate:
+                self._unchecked_since = None
+                self._tell_check("check_resumed", f"Steps are being checked again after {t - since:.0f} s.")
+                self.voice.alert_checked_again(step)
+        return self._unchecked_since is None
+
+    def _tell_check(self, event, text):
+        logger.warning(text)
+        self.exp_logger.log_alert(text)
+        self._publish(event, None)
+
     def _ingest(self, features: np.ndarray, t: float, label=None) -> int:
         """Offer one timestamped frame's model features to the window; classify
         and feed the state machine once per SAMPLE it emits (possibly 0, 1 or
@@ -1049,17 +1080,18 @@ class HARPipeline:
         expressed in. `label` (sim/eval only) rides along with the sample.
         Returns the number of samples emitted."""
         self._viz_t = float(t)
+        checking = self._enough_readings(t)
         if getattr(self, "carry", None):
             while not self.manual_requests.empty():
                 self.state_machine.confirm_manual(self.manual_requests.get_nowait())
-            step = self.carry.deliver(self.carry.observe(t, self._prev_dets, self._observed_pose,
-                                                        (FRAME_WIDTH, FRAME_HEIGHT)), self.state_machine, t)
+            step = checking and self.carry.deliver(self.carry.observe(t, self._prev_dets, self._observed_pose,
+                                                                     (FRAME_WIDTH, FRAME_HEIGHT)), self.state_machine, t)
             if step:
                 self._last_pred = step, 1.0
             self._guide_waiting(t)
             return 1
         if getattr(self, "transfer", None):
-            event = self.transfer.observe(t)
+            event = self.transfer.observe(t) if checking else None
             if event:
                 self._last_pred = self.state_machine.verified_transfer(*event), event[1]
             self._guide_waiting(t)
@@ -1072,7 +1104,7 @@ class HARPipeline:
                     self.verifier = ProcedureVerifier(self.state_machine)
             self.verifier.track(t, self._prev_dets or [], self._observed_pose, (FRAME_WIDTH, FRAME_HEIGHT))
         def on_sample():
-            if self.skeleton_buffer.full:
+            if checking and self.skeleton_buffer.full:
                 self._last_pred = self._predict_and_feed_state_machine()
         resets = self.skeleton_buffer.gap_resets
         n = self.skeleton_buffer.push(features, t, label, on_sample)
@@ -1248,19 +1280,18 @@ class HARPipeline:
                 self._cam3d = pv.Camera3D(v.shape[1], v.shape[0])
             pv.render_scene_3d(v, joints, objs, self._cam3d, task, caption)
 
-        fps = ms = None
-        if len(self._times) > 1:
-            ms = float(np.mean(list(self._times)) * 1000)
-            fps = 1000.0 / max(ms, 0.1)
+        ms = float(np.mean(self._times)) * 1000 if self._times else None
         rec = status.get("recovery") or {}
         alert, spoken = "", self._spoken_line(t)
-        if spoken:
+        if self._unchecked_since is not None:
+            alert = "Steps are not being checked: too few pictures"
+        elif spoken:
             alert = f"GUIDANCE: {spoken}"
         elif rec.get("active") and rec.get("expected_step_id"):
             step = status["current_step"]
             alert = f"Return to step {step.get('number', step['id'])} before continuing"
         panel = np.zeros((fh, SIDE_PANEL_W, 3), dtype=np.uint8)
-        pv.render_side_panel(panel, status, pred_step, confidence, fps, ms, scene,
+        pv.render_side_panel(panel, status, pred_step, confidence, self.rate, ms, scene,
                              banner=self.model_banner or "", alert=alert)
         pv.draw_boxes(view, boxes, task)
         if getattr(self, "transfer", None) and current:
@@ -1293,14 +1324,13 @@ class HARPipeline:
             placed = {o["label"]: {"place": np.r_[o["center"], o["size"]].round(3).tolist(),        # metres, as the bodies
                                    "hand": {pv.L_WR: "left", pv.R_WR: "right"}.get(o["hand"])}
                       for o in pv.place_objects(flat, solid, boxes, size)}
-        seconds = float(np.mean(self._times)) if self._times else None
         self.monitor.show(
             phase="live", t=t, size=size, people=people, body=self.body_view is not None,
             people_t=t if self.body_view is None or self.body_view.searched is None else self.body_view.searched,
             boxes=[{"label": b["label"], "box": np.round(b["box"], 1).tolist(), "alpha": round(b["alpha"], 2),
                     **placed.get(b["label"], {})} for b in boxes],
             reading={"step": int(pred_step), "sure": round(float(confidence), 3)}, spoken=self._spoken_line(t),
-            rate=round(1 / seconds, 1) if seconds else None, status=self._gui_status())
+            rate=self.rate, status=self._gui_status())
 
     # ── Headless / simulation API ─────────────────────────────────────────────
 
@@ -1385,6 +1415,8 @@ class HARPipeline:
         if getattr(self, "carry", None):
             self.carry.reset()
         self._last_pred = (0, 0.0)
+        self._read_at.clear()
+        self.rate = self._unchecked_since = None
         self._observed_pose = None
         self._prev_dets = None            # first frame of a trial gets no pose hint
         self.skeleton_buffer.clear()
@@ -1429,6 +1461,7 @@ class HARPipeline:
         target = self.outputs[1]
         summary["stream_target"] = f"{target[0]}:{target[1]}" if target else None
         summary["voice"] = "on" if self.voice.playing else "unavailable" if self.voice.enabled else "off"
+        summary["checking"] = self._unchecked_since is None
         summary["model_banner"] = self.model_banner
         return summary
 
@@ -1442,12 +1475,8 @@ class HARPipeline:
         one moment and false the next (a died mid-run) — a footer string set
         once at GUI construction can't reflect that.
         """
-        if not self.gui_queue:
-            return
-        try:
-            self.gui_queue.put_nowait(("status", self._gui_status()))
-        except queue.Full:
-            pass
+        if self.gui_queue:
+            self._publish("status", self._gui_status())
 
     def _open_outputs(self, wanted):
         """Start or end the recording and the stream. Only the thread that writes to them comes here."""

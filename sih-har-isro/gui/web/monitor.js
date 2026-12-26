@@ -11,7 +11,7 @@ const capital = text => text[0].toUpperCase() + text.slice(1);
 
 let state = { phase: "connecting" }, run = null, operator = false, link = false;
 let frames = [], poses = [], boxes = [];        // each in order of `t`, seconds of the video or of the camera's clock
-let play = null, pace = 1, arrived = 0, shown = null, crewSeen = 0, factsAt = 0;
+let play = null, pace = 1, arrived = 0, heard = 0, shown = null, crewSeen = 0, factsAt = 0;
 
 // ── the stream ───────────────────────────────────────────────────────────
 
@@ -75,6 +75,7 @@ function forget() {
 function news(next) {
   if (next.run !== run) { forget(); run = next.run; }
   state = next;
+  heard = performance.now();
   if (state.people) {                                    // also after the end, for a page opened then
     const now = performance.now(), last = poses.at(-1), boxed = boxes.at(-1);
     if (state.people.length) crewSeen = state.clock ?? 0;
@@ -219,9 +220,17 @@ const TOLD = {
   out_of_sequence: id => [`Out of order: step ${number(id)} comes next`, "warn"],
   step_recovered: id => [`Step ${number(id)} corrected, hold released`, "good"],
   experiment_complete: () => ["All steps confirmed", "good"],
+  check_paused: () => ["Steps are not being checked: too few pictures", "bad"],
+  check_resumed: () => ["Steps are being checked again", "good"],
   uncertain: what => [`Unsure near step ${number(what.expected_step_id)}. Please check`, "warn"],
   stopped: () => ["Monitoring stopped by a fault", "bad"],
 };
+
+/** Seconds without an analysed picture, from the third on: the camera or the analysis hangs. */
+function silence() {
+  const seconds = Math.floor((performance.now() - heard) / 1000);
+  return state.phase === "live" && seconds >= 3 ? seconds : 0;
+}
 
 /** Is it going right? [colour, word, why] */
 function verdict() {
@@ -235,6 +244,8 @@ function verdict() {
   if (status?.experiment_complete) return ["good", "Complete", `${count}, ${order}`];
   if (state.phase === "ended") return ["warn", state.stopped ? "Stopped" : "Video ended", `${count}. The experiment is not complete`];
   if (state.phase !== "live") return ["idle", "Connecting", ""];
+  const few = silence() ? `No picture analysed for ${silence()} seconds` : status?.checking === false ? `Only ${state.rate} pictures a second` : "";
+  if (few) return ["bad", "Not checking", `${few}. Close other programs or check the camera`];
   if (status?.recovery?.active) return ["bad", "Hold", `Step ${number(status.recovery.expected_step_id)} was left out. Go back to it`];
   if (wrong && state.clock - wrong.clock < 8) return ["warn", "Out of order", `An earlier step was done again. Step ${number(wrong.what)} comes next`];
   if (state.body && state.clock - crewSeen > 3) return ["warn", "No crew in view", `The camera has seen nobody for ${Math.round(state.clock - crewSeen)} seconds`];
@@ -248,7 +259,8 @@ function health() {
   rows.push(["Recording", ...(status.recording_active ? ["On", "good"] : status.recording_wanted ? ["Failed", "bad"] : ["Off", "warn"])]);
   rows.push(["Stream", ...(!status.stream_target ? ["Off", ""] : status.streaming_active ? [status.stream_target, "good"] : ["Down", "bad"])]);
   rows.push(["Voice", ...{ on: ["On", "good"], off: ["Off", ""], unavailable: ["No speech on this machine", "bad"] }[status.voice] ?? ["", ""]]);
-  rows.push(["Analysis", state.rate ? `${state.rate.toFixed(0)} per second` : "", ""]);
+  const rate = silence() ? 0 : state.rate;
+  rows.push(["Analysis", rate == null ? "" : `${rate.toFixed(rate < 10 ? 1 : 0)} per second`, silence() || status.checking === false ? "bad" : ""]);
   return rows;
 }
 
@@ -363,4 +375,5 @@ try {
   put($("nobody"), error.message);
 }
 requestAnimationFrame(draw);
+setInterval(() => link && write(), 1000);                // silence must show, too
 listen();

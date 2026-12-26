@@ -26,9 +26,15 @@ The bar at the top answers one question: is the experiment going right?
 | **Out of order** (amber) | A finished step was done again |
 | **No crew in view** (amber) | The camera has seen nobody for three seconds |
 | **Hold** (red) | A step was left out. It says which one to go back to, and stays until that step is done |
+| **Not checking** (red) | Fewer than 4 pictures a second are analysed (8 with markers), or none for three seconds |
 | **Complete** (green) | All steps are confirmed, with the number of holds that had to be corrected |
 
-Beside it: running time, recording, network stream, voice, and how many pictures a second are analysed.
+While it says **Not checking**, no step is confirmed and no alarm raised. The voice and the log say so too,
+but when no picture arrives at all, only this page can. It goes on by itself at 5 pictures a second (10 with
+markers), and a step done in the meantime has to be shown again. Close other programs, or check the camera.
+
+Beside it: running time, recording, network stream, voice, and how many pictures a second were analysed
+over the last three seconds.
 
 - **Camera** is the untouched picture. Skeleton and object outlines are drawn over it and can be switched off.
 - **Crew body, 3D** shows a plain body, its skeleton and the payload boxes, always upright to the payload

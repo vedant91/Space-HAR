@@ -26,7 +26,7 @@ The parser also accepts inspect and examine for check. Extra conditions and cons
 
 1. Print the [marker sheet](transfer-markers.svg) on A4 at 100% and measure the squares. Cut on the dotted lines, preserving white margins.
 2. Center 11 on the red face and 12 on the white face of separate 180 × 130 mm boxes. Align each tag's horizontal edge with the long side. Leave the paint exposed beside each tag. Put 13 on a flat patch on the active glove. Use one of each ID.
-3. Use a fixed, unmirrored camera with the markers facing it. Aim for at least 40 pixels across each box marker and 15 or more frames per second. Keep the glove marker roughly 14–16 cm from the box marker while holding. Keep motion mostly parallel to the image plane. A missing marker or frame gap above 160 ms clears the affected history.
+3. Use a fixed, unmirrored camera with the markers facing it. Aim for at least 40 pixels across each box marker and 15 or more frames per second. Keep the glove marker roughly 14–16 cm from the box marker while holding. Keep motion mostly parallel to the image plane. A missing marker or frame gap above 160 ms clears the affected history. Below 8 frames per second the monitor stops checking and says so, until 10 arrive.
 4. Aim for about a second per gesture. For the check, turn about the camera axis while keeping the box center steady. For a simulated release, the box must continue moving away from the stopped glove. Use the supplied replay for the free-flight test.
 
 ## Training and validation
