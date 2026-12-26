@@ -138,14 +138,16 @@ The pose classifier tracks camera-visible actions represented in its training da
 ## Choose the voice
 
 - `voice.enabled` turns spoken guidance on or off for the project. It defaults to on.
-- `voice.reminder_seconds` sets the interval for a step that has not been confirmed. It defaults to 20. Set it to 0 to disable reminders.
+- `voice.reminder_seconds` sets the interval for a step that has not been confirmed. It defaults to 10. Set it to 0 to disable reminders.
 - `voice.system_voice` uses a voice installed on the computer instead of the bundled one, for another language or accent. On macOS, list the installed names with `say -v '?'`.
 
 Without `system_voice` the program speaks with its own [bundled voice](../models/voice), in American English. It needs nothing else installed, except on Linux: `sudo apt install libportaudio2`. `VOICE_NUMBER` in `config/experiment_config.py` picks one of its eight speakers. It reads laboratory units in full, such as 5 µL, 10 mM, 37 °C and mg/mL.
 
 It knows only the Latin alphabet. For a sentence with other letters it says "Please read the screen", rather than leave a word out. Write Greek letters as words in the step's `voice_cue`: beta, not β. For cues in Hindi, name a Hindi voice, such as `Lekha` on macOS.
 
-Speech is made offline from the configured text. Startup, confirmation, correction, reminder and completion cues use the same voice. A new instruction or alarm cuts off the one being said. Only with the Windows system voice does it wait for its end.
+Speech is made offline from the configured text. Every message about a step ends with what to do now, so `voice_cue` holds only the instruction. A leading "Step 3:" is left out, because the message has just named the number.
+
+The voice finishes its sentence and then says the newest message. What is out of date by then is not said any more. Only an alarm stops a sentence, and only one that would take longer than another second. The Windows system voice cannot be stopped, so there an alarm waits for the end of the sentence.
 
 ### Learn from reviewed activity mistakes
 

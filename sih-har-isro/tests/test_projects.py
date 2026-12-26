@@ -54,14 +54,14 @@ def test_custom_checkpoint_drives_order_and_spoken_instructions(tmp_path, tiny_l
         assert not state.recovery_required
 
         observe(30)
-        assert history[-1] == "Step 1 confirmed. Next, Step 2. Inspect the panel."
+        assert history[-1] == "Step 1 confirmed. Inspect the panel."
         observe(20)
         assert state.recovery_required and state.expected_step_id == 10
         pipeline._guide_waiting(0)
         pipeline._guide_waiting(3)
-        assert history[-1] == "Pause. Step 2 has not been confirmed. Step 2. Inspect the panel."
+        assert history[-2:] == ["Stop. Step 2 is not confirmed. Inspect the panel.", "Step 2 is still not confirmed. Inspect the panel."]
         observe(10)
-        assert history[-1] == "Step 2 is now correct. Next, Step 3. Store the equipment."
+        assert history[-1] == "Step 2 confirmed. Store the equipment."
         observe(20)
         assert state.experiment_complete
         pipeline.reset_runtime()

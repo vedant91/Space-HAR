@@ -817,38 +817,34 @@ class HARPipeline:
             self.exp_logger.log_step_start(rec.step_id, rec.name, rec.confidence)
 
         def on_step_completed(rec: StepRecord):
-            self._announced_hold_step = None
             self.exp_logger.log_step_complete(
                 rec.step_id, rec.name, rec.confidence, rec.duration_sec or 0.0,
-                recovered=rec.recovered, manual=bool(sm.steps[sm.current_step_idx - 1].get("manual")),
+                recovered=rec.recovered, manual=bool(sm.step(rec.step_id).get("manual")),
             )
-            if sm.current_step and not rec.recovered:
-                self.voice.alert_step_complete(sm.steps[sm.current_step_idx - 1].get("number", rec.step_id),
-                                               sm.current_step)
+            if sm.current_step:
+                self.voice.alert_step_complete(sm.step(rec.step_id), sm.current_step)
             publish("step_complete", rec)
 
         def on_step_skipped(expected_id: int, observed_id: int):
             step = sm.current_step
             name = step["name"]
             self.exp_logger.log_step_skipped(expected_id, name, observed_id)
-            if self._announced_hold_step != expected_id:
+            if self._announced_hold_step == expected_id:         # the crew goes on without it
+                self.voice.alert_too_early(sm.step(observed_id), step)
+            else:
                 self._announced_hold_step = expected_id
-                self.voice.alert_skip(step.get("number", expected_id), step)
+                self.voice.alert_skip(step)
             publish("step_skipped", expected_id)
 
         def on_out_of_sequence(expected_id: int, observed_id: int):
             self.exp_logger.log_out_of_sequence(expected_id, observed_id)
-            if not sm.recovery_required:
-                self.voice.alert_out_of_sequence(expected_id, sm.current_step)
+            self.voice.alert_out_of_sequence(sm.step(observed_id), sm.current_step)
             publish("out_of_sequence", expected_id)
 
         def on_step_recovered(rec: StepRecord, observed_id: int | None):
             self.exp_logger.log_alert(
                 f"Recovery confirmed: step {rec.step_id} corrected after observed step {observed_id}."
             )
-            if sm.current_step:
-                self.voice.alert_step_recovered(sm.steps[sm.current_step_idx - 1].get("number", rec.step_id),
-                                                sm.current_step)
             publish("step_recovered", rec.step_id)
 
         def on_experiment_complete():
@@ -901,10 +897,7 @@ class HARPipeline:
             self._guidance_time = t
             self._guidance_cue = self.voice.spoken
         elif t - self._guidance_time >= self._reminder_interval:
-            if self.state_machine.recovery_required:
-                self.voice.alert_skip(step.get("number", step["id"]), step)
-            else:
-                self.voice.alert_uncertain(step["id"], step)
+            self.voice.alert_waiting(step)
             self._guidance_time = t
             self._guidance_cue = self.voice.spoken
 
@@ -1083,7 +1076,7 @@ class HARPipeline:
             self._tell_check("camera_lost", "The camera has stopped sending pictures. Steps are no longer checked.")
             self.voice.alert_camera_lost()
             if self.monitor is not None:                   # now, because close() waits until the voice has finished
-                self.monitor.show(phase="ended", spoken=self._spoken_line(self._viz_t))
+                self.monitor.show(phase="ended")
 
     def _tell_check(self, event, text):
         logger.warning(text)
@@ -1323,10 +1316,11 @@ class HARPipeline:
         return np.hstack([view, panel])
 
     def _spoken_line(self, t: float) -> str:
-        """What the voice guidance said during the last four seconds."""
-        spoken = getattr(self.voice, "spoken", 0)
-        if spoken != self._voice_seen and getattr(self.voice, "history", None):
-            self._voice_seen, self._voice_line = spoken, (self.voice.history[-1], t)
+        """What the voice is saying. Without a voice, the newest message for four seconds."""
+        if self.voice.spoken != self._voice_seen:
+            self._voice_seen, self._voice_line = self.voice.spoken, (self.voice.history[-1], t)
+        if self.voice.playing:
+            return self.voice.saying or ""
         return self._voice_line[0] if self._voice_line and t - self._voice_line[1] < 4.0 else ""
 
     def _show(self, detections: list, pred_step: int, confidence: float) -> None:

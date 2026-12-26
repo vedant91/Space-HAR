@@ -85,11 +85,11 @@ def test_everybody_is_told_once_when_it_stops_and_when_it_goes_on(live):
     live.read(4, 10, step=1)
     live.read(30, 2.5)                                    # longer than an open step waits for its reminder
     assert not live.checking and live.p._last_pred == (0, 0.0)
-    assert live.p.voice.history[-2:] == ["Step 1 confirmed. Next, Step 2: Open the main box.",
+    assert live.p.voice.history[-2:] == ["Step 1 confirmed. Open the main box.",
                                          "Attention. Steps are not being checked. Too few pictures arrive."]
     live.read(3, 10)
     assert live.checking
-    assert live.p.voice.history[-1] == "Steps are being checked again. Step 2: Open the main box."
+    assert live.p.voice.history[-1] == "Steps are being checked again. Open the main box."
     assert [kind for kind, _ in live.events if kind.startswith("check")] == ["check_paused", "check_resumed"]
     alerts = [json.loads(line).get("message") for line in live.p.exp_logger.jsonl_path.read_text().splitlines()]
     paused, resumed = [text for text in alerts if text]

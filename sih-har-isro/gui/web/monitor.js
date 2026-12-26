@@ -300,6 +300,7 @@ function write() {
   put($("verdict").lastElementChild, why);
   list($("health"), health(), ([key, value, colour]) => [node("div", [node("dt", key), node("dd", value, { className: colour })])]);
   put($("source"), state.source ?? (live ? "Live" : ""));
+  put($("caption"), live && !silence() ? state.spoken ?? "" : "");       // without pictures it would be out of date
   put($("message"), shown || frames.length ? "" : state.phase === "loading" ? "Loading the models" : live ? "Waiting for the first picture" : state.phase === "error" ? "No picture" : "");
   $("open").disabled = $("camera").disabled = !link || state.phase === "loading";
   $("again").disabled = !link || state.phase === "loading";
@@ -319,7 +320,7 @@ function write() {
   } else {
     put($("count"), now ? `Step ${now.number ?? now.id} of ${status.protocol_length}` : "");
     put($("step"), now?.name ?? "");
-    put($("what"), now?.manual ? "The camera cannot check this step. Confirm it when the crew has done it." : state.spoken || now?.voice_cue?.replace(/^Step \d+[:.] /, "") || "");
+    put($("what"), now?.manual ? "The camera cannot check this step. Confirm it when the crew has done it." : now?.voice_cue?.replace(/^Step \d+[:.] /, "") || "");
   }
   put($("next"), next && !hold ? `Next: ${next.name}` : "");
   $("answers").hidden = !(operator && live && now);
@@ -336,14 +337,16 @@ function write() {
   put($("progress"), all.length ? `${all.filter(s => s.status === "COMPLETED").length} of ${all.length}` : "");
   const rows = all.map(s => [s.id, s.number ?? s.id, s.name, s.status === "COMPLETED" ? "done" : s.id === now?.id && !over ? (hold ? "hold" : "due") : "",
                              s.status === "COMPLETED" ? minutes(state.done?.[s.id] ?? 0) : "", s.recovered]);
-  const changed = list($("steps"), rows, ([, n, text, kind, at, recovered]) => {
+  const changed = list($("steps"), rows, ([id, n, text, kind, at, recovered]) => {
     const row = node("li", [node("b", String(n)), node("span", text), node("time", at)], { className: kind });
     row.title = kind === "done" ? `Confirmed at ${at}${recovered ? ", after a hold" : ""}` : "";
     if (kind === "due" || kind === "hold") row.setAttribute("aria-current", "step");
     if (recovered) row.classList.add("recovered");
+    if (kind === "done" && live && state.clock - state.done?.[id] < 1) row.classList.add("new");
     return [row];
   });
   if (changed) $("steps").querySelector("[aria-current]")?.scrollIntoView({ block: "nearest" });
+  rows.forEach(([id], i) => $("steps").children[i].style.setProperty("--sure", live && id === state.reading?.step ? state.reading.sure : 0));
   const told = (state.events ?? []).filter(e => TOLD[e.kind]).map(e => [e.clock, ...TOLD[e.kind](e.what)]);
   list($("log"), told.reverse(), ([clock, text, colour]) => [node("li", [node("time", minutes(clock)), node("span", text)], { className: colour })]);
   put($("nobody"), live && !state.body ? "The 3D body could not be started. The monitor's own output says why." : live && !poses.at(-1)?.people.length ? "Nobody in view" : "");

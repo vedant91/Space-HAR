@@ -98,11 +98,11 @@ def test_the_page_knows_at_once_and_closing_waits_for_the_end_of_the_sentence(ma
     def speak(text):
         time.sleep(.3)
         now = page.sent[-1]
-        heard.append((text, now["phase"], [e["kind"] for e in now["events"]], now.get("spoken")))
+        heard.append((text, now["phase"], [e["kind"] for e in now["events"]]))
     monkeypatch.setattr(VoiceAlertSystem, "_backends", lambda self: iter([("no sound", speak)]))
     camera = Camera()
     make(camera, voice=True, monitor=page).run()
-    assert heard[-1] == (LOST, "ended", ["camera_lost"], LOST)
+    assert heard[-3:] == [(sentence, "ended", ["camera_lost"]) for sentence in LOST.replace(". ", ".|").split("|")]
     assert camera.released
 
 
@@ -132,7 +132,7 @@ def test_a_camera_that_hangs_is_told_once_and_goes_on_by_itself(make, page, monk
     live = make(Camera(then=lambda: (back.wait(5), PICTURE.copy())), monitor=page)
     page.on = {"check_paused": lambda: threading.Timer(.7, back.set).start(), "check_resumed": live.stop}
     live.run()
-    assert live.voice.history[1:] == [PAUSED, "Steps are being checked again. Step 1: Approach the main box."]
+    assert live.voice.history[1:] == [PAUSED, "Steps are being checked again. Approach the main box."]
     paused, resumed = [e["message"] for e in log_of(live) if e["event"] == "alert"]
     assert "the camera sends no pictures" in paused and "again" in resumed
     first = next(i for i, state in enumerate(page.sent) if state["events"])

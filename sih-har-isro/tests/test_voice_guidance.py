@@ -3,6 +3,7 @@ import queue
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -31,29 +32,28 @@ def test_procedure_is_guided_with_a_full_dashboard_queue(tiny_lstm_ckpt):
     try:
         pipeline._start_guidance()
         pipeline._start_guidance()
-        assert history == ["Experiment started. Step 1: Approach the main box."]
+        assert history == ["Experiment started. Approach the main box."]
         observe(1, confidence=.2)
         assert len(history) == 1
 
         observe(1)
-        assert history[-1] == "Step 1 confirmed. Next, Step 2: Open the main box."
+        assert history[-1] == "Step 1 confirmed. Open the main box."
         observe(3)
         assert state.expected_step_id == 2
-        assert history[-1] == "Pause. Step 2 has not been confirmed. Step 2: Open the main box."
-        count = len(history)
-        observe(3)
+        observe(3)                                          # said once
+        assert history[-2:] == ["Step 1 confirmed. Open the main box.", "Stop. Step 2 is not confirmed. Open the main box."]
+        observe(4)                                          # the crew goes on without step 2
         observe(4)
-        assert len(history) == count
+        assert history[-2:] == ["Stop. Step 2 is not confirmed. Open the main box.", "Step 4 is too early. Open the main box."]
         pipeline._guide_waiting(0)
         pipeline._guide_waiting(VOICE_REMINDER_INTERVAL_SEC)
-        assert history[-1] == history[-2]
-        assert len(history) == count + 1
+        assert history[-2:] == ["Step 4 is too early. Open the main box.", "Step 2 is still not confirmed. Open the main box."]
 
         observe(2)
-        assert history[-1] == "Step 2 is now correct. Next, Step 3: Pick up the red box."
+        assert history[-2:] == ["Step 2 is still not confirmed. Open the main box.", "Step 2 confirmed. Pick up the red box."]
         observe(3)
         observe(1)
-        assert history[-1] == "Pause. Action out of sequence. Step 4: Examine the red box."
+        assert history[-1] == "Step 1 is already confirmed. Examine the red box."
 
         for step in range(4, 9):
             observe(step)
@@ -62,18 +62,31 @@ def test_procedure_is_guided_with_a_full_dashboard_queue(tiny_lstm_ckpt):
         assert history[-1] == "Experiment complete. All steps confirmed."
 
         pipeline.reset_runtime()
+        observe(1)
+        observe(3)                                          # the same step is left out again in the next run
+        assert history[-1] == "Stop. Step 2 is not confirmed. Open the main box."
+
+        pipeline.reset_runtime()
         pipeline._start_guidance()
         pipeline._guide_waiting(0)
         pipeline._guide_waiting(VOICE_REMINDER_INTERVAL_SEC - 1)
-        assert history[-1] == "Experiment started. Step 1: Approach the main box."
+        assert history[-1] == "Experiment started. Approach the main box."
         pipeline._guide_waiting(VOICE_REMINDER_INTERVAL_SEC)
-        assert history[-1] == "I could not confirm the action. Step 1: Approach the main box."
+        assert history[-1] == "Step 1 is still not confirmed. Approach the main box."
     finally:
         pipeline.close()
 
 
+@pytest.mark.parametrize("cue, said", [("Step 3: Pick up the red box.", "Pick up the red box."), ("step 12. Close the lid.", "Close the lid."),
+                                       ("Stepwise, open the lid.", "Stepwise, open the lid."), ("Step 3.", "Red box."), (None, "Red box.")])
+def test_an_instruction_is_said_without_the_number_that_was_just_said(cue, said):
+    assert VoiceAlertSystem._cue({"id": 3, "name": "Red box", "voice_cue": cue}) == said
+
+
 @pytest.mark.parametrize("meanwhile, said", [
-    (lambda voice: voice.speak("Another cue"), ["First cue", "Another cue"]),
+    (lambda voice: None, ["First cue"]),
+    (lambda voice: voice.switch(False), []),
+    (lambda voice: voice.speak("Another cue"), ["Another cue"]),
     (lambda voice: (voice.speak("Another cue"), voice.speak("Alarm", priority=True)), ["Alarm"]),
     (lambda voice: (voice.switch(False), voice.switch(True), voice.speak("Another cue")), ["Another cue"])])
 def test_the_next_voice_goes_on_where_one_failed(monkeypatch, meanwhile, said):
@@ -201,12 +214,15 @@ def test_the_bundled_voice_has_a_sound_for_every_step(bundled):
     voice = VoiceAlertSystem()
     for step in EXPERIMENT_STEPS:
         voice.speak(voice._cue(step))
+        while voice._next or voice.saying:
+            time.sleep(.01)
     voice.close(60)
     sounds = list(bundled.sounds.queue)
-    assert len(sounds) == len(EXPERIMENT_STEPS) == 8
+    assert len(sounds) == len(EXPERIMENT_STEPS) == 8        # and none is left out: each was waited for
     for sound in sounds:
-        assert sound.dtype == np.float32 and 24000 < len(sound) < 6 * 24000
+        assert sound.dtype == np.float32 and 18000 < len(sound) < 4 * 24000
         assert .5 < np.abs(sound).max() <= 1
+        assert np.abs(sound[-3600:]).max() > .02            # it does not end in silence, the next sentence follows at once
 
 
 def test_an_alarm_does_not_wait_for_the_instruction_being_spoken(bundled):
@@ -214,12 +230,67 @@ def test_an_alarm_does_not_wait_for_the_instruction_being_spoken(bundled):
     try:
         voice.alert_repeat(EXPERIMENT_STEPS[0])
         instruction = bundled.sounds.get(timeout=30)
-        voice.alert_skip(2, EXPERIMENT_STEPS[1])
-        alarm = bundled.sounds.get(timeout=5)
+        voice.alert_skip(EXPERIMENT_STEPS[1])
+        alarm = bundled.sounds.get(timeout=5).copy()
     finally:
         finish(voice)
     assert len(alarm) < 1.2 * 24000 < len(instruction)      # only "Pause.", not first the sound of the whole cue
     assert np.abs(alarm[:1200]).max() > .02                 # and no quiet moment before it
+    assert np.abs(instruction).max() < .02                  # faded out, a sound that breaks off clicks
+
+
+def test_an_alarm_does_not_wait_for_a_sentence_that_is_still_being_made(monkeypatch, speaker):
+    making, go_on = threading.Event(), threading.Event()
+
+    def sound(sentence):
+        if sentence == "Approach the main box.":
+            making.set()
+            assert go_on.wait(timeout=3)
+        return np.full(len(sentence), .5, np.float32)
+
+    monkeypatch.setattr(voice_alert, "_load_bundled", lambda: sound)
+    speaker.ends = True
+    voice = VoiceAlertSystem()
+    try:
+        voice.speak("Ready. Approach the main box.")
+        assert making.wait(timeout=3)
+        voice.speak("Stop.", priority=True)
+        go_on.set()
+        assert [len(speaker.sounds.get(timeout=3)) for _ in range(2)] == [len("Ready."), len("Stop.")]
+    finally:
+        finish(voice)
+
+
+def test_an_alarm_lets_a_sentence_end_that_is_nearly_over(bundled):
+    voice = VoiceAlertSystem()
+    try:
+        voice.speak("Ready.")
+        bundled.sounds.get(timeout=30)
+        voice.speak("Stop.", priority=True)
+        time.sleep(.3)
+        assert bundled.active and bundled.sounds.empty()
+        bundled.active = False                              # it is over
+        assert len(bundled.sounds.get(timeout=5))
+    finally:
+        finish(voice)
+
+
+def test_a_sentence_is_finished_and_then_comes_the_newest_message(system_voice):
+    voice = VoiceAlertSystem(system_voice="Alex")
+    try:
+        voice.speak("Step 1 confirmed. Open the main box.")
+        process, text = system_voice(1)
+        assert text == "Step 1 confirmed."
+        voice.speak("Step 2 confirmed. Pick up the red box.")
+        voice.speak("Step 3 confirmed. Examine the red box.")
+        time.sleep(.3)
+        os.kill(process, 0)                                 # still speaking
+        for n, sentence in ((2, "Step 3 confirmed."), (3, "Examine the red box.")):     # nothing that is out of date
+            system_voice.end(process)
+            process, text = system_voice(n)
+            assert text == sentence
+    finally:
+        finish(voice)
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="only macOS asks PortAudio again")
@@ -229,7 +300,8 @@ def test_the_voice_follows_a_headset_plugged_in_during_the_run(bundled):
     bundled.sounds.get(timeout=30)
     assert bundled.output == "loudspeaker"
     bundled.plugged_in = "headset"
-    voice.speak("Pause.", priority=True)
+    bundled.active = False
+    voice.speak("Pause.")
     bundled.sounds.get(timeout=30)
     assert bundled.output == "headset"
     finish(voice)
@@ -262,14 +334,42 @@ def test_switching_the_voice_off_or_starting_again_ends_the_cue_being_spoken(sys
 def test_a_reminder_of_what_is_being_said_does_not_start_it_again(system_voice):
     voice = VoiceAlertSystem(system_voice="Alex")
     try:
-        voice.speak("Pause. Step 2 has not been confirmed.", priority=True)
-        process, _ = system_voice(1)
-        voice.speak("Pause. Step 2 has not been confirmed.", priority=True)
-        voice.speak("Step 3.")
+        for cue in ("Stop. Step 2 is not confirmed.", "Step 3 is too early.", "Stop. Step 2 is not confirmed."):
+            voice.speak(cue)
+            process, text = system_voice(1)
         time.sleep(.3)
         os.kill(process, 0)                                 # still speaking
         system_voice.end(process)
-        assert system_voice(2)[1] == "Step 3."              # and not said a second time
+        process, text = system_voice(2)
+        assert text == "Step 2 is not confirmed."
+        system_voice.end(process)
+        assert not voice.saying                            # and not said a second time, nor what came in between
+    finally:
+        finish(voice)
+
+
+def test_the_screen_shows_what_the_voice_says_and_without_a_voice_the_newest_message(system_voice):
+    voice = VoiceAlertSystem(system_voice="Alex")
+    screen = SimpleNamespace(voice=voice, _voice_seen=0, _voice_line=None)
+
+    def shown(t):
+        return HARPipeline._spoken_line(screen, t)
+    try:
+        assert shown(0) == ""
+        voice.speak("Step 1.")
+        first, _ = system_voice(1)
+        voice.speak("Step 2.")                              # has to wait
+        assert shown(1) == shown(9) == "Step 1."
+        system_voice.end(first)
+        second, _ = system_voice(2)
+        assert shown(10) == "Step 2."
+        system_voice.end(second)
+        assert shown(11) == ""
+        voice.switch(False)
+        assert shown(12) == ""
+        voice.speak("Step 3.")
+        assert shown(20) == shown(23.9) == "Step 3."
+        assert shown(24) == ""
     finally:
         finish(voice)
 
@@ -300,7 +400,8 @@ def test_the_latest_alarm_wins_when_it_was_also_the_one_before(system_voice):
     ("Pause. Add 5 ng/μL.", ["Pause.", "Please read the screen."])])
 def test_the_bundled_voice_says_whole_sentences_or_points_to_the_screen(text, said):
     from third_party.dizione.normalize import Normalizer
-    assert list(voice_alert._sentences(text, Normalizer().rewrite)) == said
+    rewrite = Normalizer().rewrite
+    assert [s for s in (voice_alert._readable(s, rewrite) for s in voice_alert.SENTENCE_END.split(text)) if s] == said
 
 
 def test_the_system_voice_takes_over_when_the_sound_output_hangs(bundled, system_voice):

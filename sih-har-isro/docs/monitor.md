@@ -39,15 +39,29 @@ Beside it: running time, recording, network stream, voice, and how many pictures
 over the last three seconds.
 
 - **Camera** is the untouched picture. Skeleton and object outlines are drawn over it and can be switched off.
+  A caption shows what the voice is saying, or its last message when the voice is off.
 - **Crew body, 3D** shows a plain body, its skeleton and the payload boxes, always upright to the payload
   camera and not to a floor. Parts the camera cannot see are translucent: they are estimates. Drag to turn,
   scroll to zoom, double-click to reset, or look from the camera, the left, the right or above.
 - **Current step** gives the instruction, what the camera recognises now and how sure it is, whether hands
   are in view and what they hold, and how far the trunk is tilted against the payload camera. A step the
   camera cannot check waits for **Confirm step done**.
-- **Procedure** and **Event log** list the steps and what happened, with times since the start.
+- **Procedure** and **Event log** list the steps and what happened, with times since the start. The line under a
+  step is how sure the camera is of seeing it right now: blue for the step that is due, amber for another one.
 - **Timeline** compares both: the upper lane is the procedure as done and as planned, the lower lane is what
   the camera was sure to see. Amber there does not fit the plan. A red mark is an alarm.
+
+The voice says the same:
+
+| It says | When |
+|---|---|
+| "Step 3 confirmed. Examine the red box." | A step is confirmed, also one that was corrected |
+| "Stop. Step 4 is not confirmed. Examine the red box." | The crew went on without a step |
+| "Step 6 is too early. Examine the red box." | The crew still goes on without it |
+| "Step 2 is already confirmed. Examine the red box." | A finished step is done again |
+| "Step 4 is still not confirmed. Examine the red box." | There was nothing new to say for 10 seconds (see Settings) |
+
+It finishes its sentences. Only an alarm may stop a long one: [the rules](project-setup.md#choose-the-voice).
 
 Closing the page does not stop the monitoring or the recording. **Stop** does, and so does Ctrl-C in the
 terminal.
