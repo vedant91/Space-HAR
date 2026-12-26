@@ -106,6 +106,31 @@ def test_the_page_knows_at_once_and_closing_waits_for_the_end_of_the_sentence(ma
     assert camera.released
 
 
+def test_a_lost_camera_stays_the_last_word_when_something_fails_after_it(make, page, monkeypatch):
+    """Said once: a second message would take the place of the first, which still waits."""
+    show = page.show
+
+    def broken(**state):
+        if state.get("phase") == "ended":
+            raise OSError("the page is gone")
+        show(**state)
+    monkeypatch.setattr(page, "show", broken)
+    live = make(Camera(), monitor=page)
+    with pytest.raises(OSError):
+        live.run()
+    assert live.voice.history[-1] == LOST
+
+
+def test_the_crew_hears_that_the_camera_could_not_even_be_opened(make, page):
+    camera = Camera()
+    camera.isOpened = lambda: False
+    live = make(camera, monitor=page)
+    with pytest.raises(RuntimeError, match="could not be opened"):
+        live.run()
+    assert live.voice.history == ["Attention. Monitoring has stopped. Steps are no longer checked."]
+    assert page.sent[-1]["phase"] == "error"
+
+
 def confirm_all_steps(live):
     for step in range(1, 9):
         for _ in range(STEP_ALARM_FRAMES):

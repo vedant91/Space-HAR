@@ -1075,8 +1075,22 @@ class HARPipeline:
         if self._running and self.state_machine.current_step is not None:
             self._tell_check("camera_lost", "The camera has stopped sending pictures. Steps are no longer checked.")
             self.voice.alert_camera_lost()
+            self._running = False                          # the crew knows: no second message if something fails from here on
             if self.monitor is not None:                   # now, because close() waits until the voice has finished
                 self.monitor.show(phase="ended")
+
+    def _say_stopped(self, error: BaseException):
+        """Tell the crew that an error has ended the check. After Ctrl-C, Stop, a lost camera or the last step, they know."""
+        if isinstance(error, Exception) and self._running and self.state_machine.current_step is not None:
+            self.voice.alert_stopped()
+
+    def _show_stopped(self, error: BaseException):
+        """The same for the window, the page and the log. Before close(), which waits until the voice has finished."""
+        if self.gui_queue:
+            self.gui_queue.put(("stopped", repr(error)), timeout=5)
+        if self.monitor is not None and isinstance(error, Exception):
+            self.monitor.show(phase="error", error=f"Monitoring stopped. {error}")
+        self.exp_logger.log_alert(f"Monitoring stopped: {error!r}")
 
     def _tell_check(self, event, text):
         logger.warning(text)
@@ -1562,17 +1576,16 @@ class HARPipeline:
     # ── Main Loop ─────────────────────────────────────────────────────────────
 
     def run(self):
-        """The live loop. Broken off by an error or Ctrl-C, it still closes the recording
-        (unreadable otherwise) and tells the window, which would go on looking alive."""
+        """The live loop. Broken off by an error or Ctrl-C, it still tells everybody, who would go on trusting it,
+        and closes the recording (unreadable otherwise)."""
         try:
             self._loop()
         except BaseException as e:
-            try:
-                self.close()
-            finally:
-                if self.gui_queue:
-                    self.gui_queue.put(("stopped", repr(e)), timeout=5)
-            self.exp_logger.log_alert(f"Monitoring stopped: {e!r}")
+            for step in (lambda: self._say_stopped(e), lambda: self._show_stopped(e), self.close):
+                try:
+                    step()
+                except Exception:                          # a voice that is broken, too, must not hide the error
+                    logger.exception("This failed as well, after %r:", e)
             raise
         finally:
             if self._guidance_started and not self.state_machine.experiment_complete:
