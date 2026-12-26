@@ -60,48 +60,48 @@ h1 span{color:var(--saf)}
     <div class="gaphd">Literature vs. our system</div>
 
     <div class="row" style="border-left-color:var(--per)">
-      <div class="c"><b>3D pose in microgravity</b><span style="font-size:11.5px;color:var(--mute)">HMR branch</span></div>
+      <div class="c"><b>3D pose in microgravity</b><span style="font-size:11.5px;color:var(--mute)">3D body, display only</span></div>
       <div class="c"><div class="lbl">what research shows</div>Astronaut / microgravity pose estimation is an active, open research problem as recently as 2025&ndash;2026.<div class="refs">A1&ndash;A4</div></div>
       <div class="c"><div class="lbl">where it stops</div>Every system found is a research-stage estimator on its own dataset &mdash; none is trained for a specific task rig, suit, or fixed rack camera.</div>
-      <div class="c ours"><div class="lbl">what we built</div>HMR3DNet, trained on our own Blender digital twin of the exact rack, boxes and suited astronaut. 60&deg; roll: 0.00 &rarr; 0.77 tracked joints vs. pretrained HMR.</div>
+      <div class="c ours"><div class="lbl">what we built</div>YOLO26s-pose trained further by us, with our own 3D mesh. On 6 rendered takes it did not train on, turned up to 155&deg;: 93% (suit) and 94% (station clothes) of visible joints right.</div>
     </div>
 
     <div class="row" style="border-left-color:var(--saf)">
       <div class="c"><b>Sim-to-real domain gap</b><span style="font-size:11.5px;color:var(--mute)">Training data</span></div>
       <div class="c"><div class="lbl">what research shows</div>Synthetic-only training leaves a measurable, closable gap on human body/hand pose (CVPR 2025); Blender-based synthetic pipelines already improve detector accuracy.<div class="refs">B1&ndash;B2</div></div>
       <div class="c"><div class="lbl">where it stops</div>Demonstrated on generic hands/objects, not on a suited, task-performing human body.</div>
-      <div class="c ours"><div class="lbl">what we built</div>Measured the same gap ourselves (pretrained HMR: 0.00 at 60&deg; roll) and closed it by rendering denser roll/pitch/lighting angles plus real clips.</div>
+      <div class="c ours"><div class="lbl">what we built</div>Our own Blender twin of the rack and crew, plus footage for the box finder and body network. The gap is still open for step names: on AI-made clips, 55 of 235 readings named the right step, 33 a wrong one.</div>
     </div>
 
     <div class="row" style="border-left-color:var(--pre)">
       <div class="c"><b>Perception backbones</b><span style="font-size:11.5px;color:var(--mute)">YOLO · MediaPipe</span></div>
       <div class="c"><div class="lbl">what research shows</div>YOLOv8 and BlazePose/MediaPipe are mature, general-purpose detectors we build directly on rather than reinvent.<div class="refs">C1&ndash;C4</div></div>
       <div class="c"><div class="lbl">where it stops</div>Trained on general web/COCO-style data &mdash; not our rack, our 3 task boxes, or a pressurised suit.</div>
-      <div class="c ours"><div class="lbl">what we built</div>YOLOv8n fine-tuned on the task boxes (mAP@50 0.934); MediaPipe kept for the 2D branch; HMR3DNet added only where these networks fail.</div>
+      <div class="c ours"><div class="lbl">what we built</div>YOLOv8n trained on the task boxes (96.1% of boxes found on 18 rendered runs, 12 of them used in its training); MediaPipe feeds the step model; YOLO26s-pose finds joints for the 3D body.</div>
     </div>
 
     <div class="row" style="border-left-color:var(--pur)">
       <div class="c"><b>Temporal step recognition</b><span style="font-size:11.5px;color:var(--mute)">BiLSTM + attention</span></div>
       <div class="c"><div class="lbl">what research shows</div>Attention-augmented BiLSTM over skeleton sequences is a proven architecture for action recognition.<div class="refs">D1&ndash;D3</div></div>
       <div class="c"><div class="lbl">where it stops</div>Benchmarked on ground-based, upright, unoccluded subjects &mdash; fitness, surveillance, gait.</div>
-      <div class="c ours"><div class="lbl">what we built</div>Same BiLSTM+attention idea, fed rack-relative, upright-canonicalised features so a floating, suited crew member reads the same at any roll.</div>
+      <div class="c ours"><div class="lbl">what we built</div>Same BiLSTM+attention idea, fed arm and box positions measured from the payload case, so no floor is needed. 93.4% of 3 s windows right on 18 rendered runs it did not learn from.</div>
     </div>
 
     <div class="row" style="border-left-color:var(--dec)">
       <div class="c"><b>Procedural correctness &amp; alerts</b><span style="font-size:11.5px;color:var(--mute)">Decision engine</span></div>
       <div class="c"><div class="lbl">what research shows</div>Action segmentation, procedural error detection and entropy-based confidence gating are each studied, separately.<div class="refs">E1&ndash;E4</div></div>
       <div class="c"><div class="lbl">where it stops</div>No work found combines them into one live system that decides when to actually speak an alert.</div>
-      <div class="c ours"><div class="lbl">what we built</div>One entropy + confidence gate feeding a deterministic 8-step state machine: confirm &rarr; suggest &rarr; HOLD &rarr; recover.</div>
+      <div class="c ours"><div class="lbl">what we built</div>One entropy + confidence gate feeding a deterministic 8-step state machine: confirm &rarr; suggest &rarr; HOLD &rarr; recover. On 18 rendered runs: no false alarm; 2 of 3 wrong runs noticed.</div>
     </div>
 
     <div class="row" style="border-left-color:var(--out)">
       <div class="c"><b>Real-time, offline deployment</b><span style="font-size:11.5px;color:var(--mute)">Edge inference</span></div>
       <div class="c"><div class="lbl">what research shows</div>Edge HAR is proven real-time on Jetson/Raspberry-Pi-class hardware for a single model.<div class="refs">F1&ndash;F2</div></div>
-      <div class="c"><div class="lbl">where it stops</div>Shown for one lightweight model on simple activities (walk/run) &mdash; not a 3-branch vision stack plus a temporal model together.</div>
-      <div class="c ours"><div class="lbl">what we built</div>Full YOLO + MediaPipe + HMR3DNet + BiLSTM stack running together at 14&ndash;16 FPS on one RTX 3050 laptop, zero cloud calls.</div>
+      <div class="c"><div class="lbl">where it stops</div>Shown for one lightweight model on simple activities (walk/run) &mdash; not several vision networks plus a temporal model together.</div>
+      <div class="c ours"><div class="lbl">what we built</div>YOLO box finder, MediaPipe, BiLSTM and the 3D body together: 15&ndash;22 readings a second on a MacBook with M1 Pro, zero cloud calls.</div>
     </div>
 
-    <div class="related"><b>Prior art for this exact problem statement:</b> a public repository (<i>AI-Human-Activity-Recognition-for-On-board-BAS-Experiments</i>, GitHub) describes the same skip/out-of-order detection and voice-alert concept for PS 26174. It documents an inference-pipeline simulator with demo datasets; no trained model weights or measured accuracy are reported. <span class="refs">G1</span> &mdash; our system trains and measures three real models end to end.</div>
+    <div class="related"><b>Prior art for this exact problem statement:</b> a public repository (<i>AI-Human-Activity-Recognition-for-On-board-BAS-Experiments</i>, GitHub) describes the same skip/out-of-order detection and voice-alert concept for PS 26174. It documents an inference-pipeline simulator with demo datasets; no trained model weights or measured accuracy are reported. <span class="refs">G1</span> &mdash; our system trains its own box finder, step model and pose network, and measures them.</div>
   </div>
 
   <div class="bib">
