@@ -505,12 +505,7 @@ class HARPipeline:
         self.lstm_ort_sess  = None  # ONNX Runtime session for LSTM
         self.cnn_session    = None  # ONNX Runtime session for CNN
         self._load_models()
-        voice_options = {}
-        if project:
-            if project.piper_model is not None:
-                voice_options["voice_model"] = str(project.piper_model)
-            voice_options["system_voice"] = project.system_voice
-        self.voice = VoiceAlertSystem(enabled=voice_on, **voice_options)
+        self.voice = VoiceAlertSystem(enabled=voice_on, system_voice=project.system_voice if project else None)
 
         # ── Threaded inference ─────────────────────────────────
         threaded_flag = USE_THREADED_INFERENCE if use_threaded is None else use_threaded

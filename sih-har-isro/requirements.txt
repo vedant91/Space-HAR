@@ -26,8 +26,8 @@ albumentations>=1.3.0
 google-genai>=0.8.0
 
 # ── Voice alerts ──────────────────────────────────────────────
-pyttsx3>=2.90           # Fallback TTS (offline, cross-platform)
-# piper-tts             # Install separately: https://github.com/rhasspy/piper
+sounddevice>=0.5.0      # Plays the bundled voice. Linux also needs: sudo apt install libportaudio2
+pyttsx3>=2.90           # Speech of the system, where there is no say or espeak
 
 # ── GUI ────────────────────────────────────────────────────────
 PyQt6>=6.5.0

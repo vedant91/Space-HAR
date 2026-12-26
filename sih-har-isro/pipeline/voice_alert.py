@@ -3,37 +3,71 @@
 from collections import deque
 import logging
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
 import threading
+import time
 from typing import Optional
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from config.experiment_config import PIPER_BINARY, VOICE_MODEL
+from config.experiment_config import VOICE_NUMBER
 
 logger = logging.getLogger(__name__)
+MODEL = Path(__file__).resolve().parents[1] / "models" / "voice" / "model.onnx"
+RATE = 24000                                  # samples per second of the bundled voice
+
+
+def _sentences(text, rewrite):
+    """What the bundled voice says for a text, sentence by sentence: "Pause." is heard while the rest is not ready yet.
+    `rewrite` is the step of its reader that turns figures and units into words."""
+    for sentence in re.split(r"(?<=\w{4}[.!?])\s+(?![a-z\d])", text.strip()):         # not after "No." or "Dr."
+        words = rewrite(sentence)
+        if any(c.isalpha() and not c.isascii() for c in words):
+            # The reader leaves such letters out in silence, and so does an English system voice.
+            logger.warning("The bundled voice cannot read %r. Set voice_cue or voice.system_voice.", sentence)
+            yield "Please read the screen."
+        elif re.search("[a-zA-Z0-9]", words):         # there is something to say, unlike in a cue that is only "-"
+            yield sentence
+
+
+def _load_bundled():
+    """The voice in models/voice: a function from a text to the sounds of its sentences."""
+    import numpy as np
+    import onnxruntime
+    from third_party.dizione import tokenize
+    from third_party.dizione.engine import Phonemizer
+
+    reader = Phonemizer(MODEL.parent / "phonemizer")
+    options = onnxruntime.SessionOptions()
+    options.intra_op_num_threads = 1          # quick enough, and leaves the other cores to the camera
+    model = onnxruntime.InferenceSession(str(MODEL), options, providers=["CPUExecutionProvider"])
+    settings = {"voice": np.array([VOICE_NUMBER - 1], np.int64), "speed": np.ones(1, np.float32),
+                "pitch_shift": np.zeros(1, np.float32), "pitch_range": np.ones(1, np.float32)}
+
+    def sounds(text):
+        for sentence in _sentences(text, reader.normalizer.rewrite):
+            read = tokenize(reader.pieces(sentence))
+            audio = model.run(None, {"tokens": np.array([read.ids], np.int64),
+                                     "stress": np.array([read.stress], np.int64), **settings})[0][0]
+            audio *= .9 / np.abs(audio).max()
+            start = np.argmax(np.abs(audio) > .02)       # the model begins with 0.2 s of quiet
+            yield audio[max(0, start - RATE // 100):]
+    return sounds
 
 
 class VoiceAlertSystem:
     """Speak in a worker thread and keep the latest instruction ahead of stale cues."""
 
-    def __init__(self, voice_model: str | None = None,
-                 piper_binary: str = PIPER_BINARY, enabled: bool = True,
-                 system_voice: str | None = None):
+    def __init__(self, enabled: bool = True, system_voice: str | None = None):
         self.enabled = enabled
-        model = voice_model or (None if system_voice else VOICE_MODEL)
-        self.voice_model = Path(model) if model else None
-        if self.voice_model is not None and self.voice_model.suffix != ".onnx":
-            self.voice_model = Path(f"{self.voice_model}.onnx")
-        self.piper_binary = piper_binary
         self.system_voice = system_voice
         self._pending = deque(maxlen=10)
+        self._saying: str | None = None       # The cue being spoken. None stops it.
         self._condition = threading.Condition()
         self._closed = False
-        self._speaking = False
         self.history: list[str] = []
         self.spoken = 0  # Count of submitted cues, including when playback is disabled.
         self._thread = None
@@ -44,7 +78,7 @@ class VoiceAlertSystem:
         with self._condition:
             self.enabled = enabled
             if not enabled:
-                self._pending.clear()
+                self._silence()
             elif not self._closed and not self.playing:
                 self._thread = threading.Thread(target=self._speaker_loop, daemon=True)
                 self._thread.start()
@@ -54,12 +88,19 @@ class VoiceAlertSystem:
         """False too when this machine has nothing to speak with."""
         return self.enabled and self._thread is not None and self._thread.is_alive()
 
+    def _bundled(self):
+        try:
+            import sounddevice
+            sounds = _load_bundled()
+        except Exception as exc:              # e.g. a model that Git LFS did not download, or Linux without PortAudio
+            logger.warning("The bundled voice cannot be used: %s", exc)
+        else:
+            yield "the bundled voice", lambda text: self._speak_bundled(sounddevice, sounds(text))
+
     def _backends(self):
-        player = shutil.which("ffplay")
-        piper = shutil.which(self.piper_binary)
-        if (player and piper and self.voice_model is not None and self.voice_model.is_file()
-                and self.voice_model.with_suffix(".onnx.json").is_file()):
-            yield "piper", lambda text: self._speak_piper(piper, player, text)
+        bundled = self._bundled()
+        if not self.system_voice:
+            yield from bundled
 
         if sys.platform == "darwin":
             native = shutil.which("say")
@@ -68,12 +109,9 @@ class VoiceAlertSystem:
         if native:
             rate = "-r" if sys.platform == "darwin" else "-s"
             options = ["-v", self.system_voice] if self.system_voice else []
-            def speak_native(text, voice_options=options):
-                subprocess.run([native, rate, "165", *voice_options, text],
-                               check=True, timeout=15, capture_output=True)
-            yield Path(native).name, speak_native
+            yield Path(native).name, lambda text: self._speak_native(text, [native, rate, "165", *options])
             if options:
-                yield f"{Path(native).name} default", lambda text: speak_native(text, [])
+                yield f"{Path(native).name} default", lambda text: self._speak_native(text, [native, rate, "165"])
 
         # Some speech drivers need initialization and playback on the same thread.
         try:
@@ -91,33 +129,62 @@ class VoiceAlertSystem:
         except Exception as exc:
             logger.debug("Could not initialize pyttsx3: %s", exc)
         else:
-            def speak(text):
+            def speak(text):                  # ponytail: an alarm waits for the end of the cue here, the driver cannot be cut from this side
                 engine.say(text)
                 engine.runAndWait()
             yield "pyttsx3", speak
 
-    def _speak_piper(self, piper, player, text):
-        with TemporaryDirectory() as directory:
-            audio = str(Path(directory) / "guidance.wav")
-            subprocess.run([piper, "--model", str(self.voice_model), "--output_file", audio],
-                           input=text + "\n", text=True, check=True, timeout=15, capture_output=True)
-            subprocess.run([player, "-autoexit", "-nodisp", "-loglevel", "error", audio],
-                           check=True, timeout=15, capture_output=True)
+        yield from bundled                    # nothing more when it was the first choice
+
+    def _speak_bundled(self, sounddevice, sounds):
+        if sys.platform == "darwin":          # PortAudio looks for the output once. Follow a headset plugged in since.
+            sounddevice._terminate()
+            sounddevice._initialize()
+        for audio in sounds:
+            if self._saying is None:
+                return
+            sounddevice.play(audio, RATE)
+            if not self._until_over(lambda: sounddevice.get_stream().active, sounddevice.stop, len(audio) / RATE + 2):
+                return
+
+    def _speak_native(self, text, command):
+        with subprocess.Popen([*command, "--", text], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as process:
+            if self._until_over(lambda: process.poll() is None, process.terminate, 15 + len(text) / 5) and process.returncode:
+                raise subprocess.CalledProcessError(process.returncode, command[0])
+
+    def _until_over(self, active, stop, limit) -> bool:
+        """Wait for the end of a sound, `limit` seconds at most. False when the cue was cut."""
+        late = time.monotonic() + limit
+        try:
+            while active():
+                if self._saying is None:
+                    return False
+                if time.monotonic() > late:
+                    raise TimeoutError("the sound did not come to an end")
+                time.sleep(.01)
+            return True
+        finally:
+            stop()
 
     def speak(self, text: str, priority: bool = False):
-        """Record a cue and queue it for playback. Priority cues replace pending guidance."""
+        """Record a cue and queue it for playback. A priority cue replaces what is waiting and what is being said."""
         with self._condition:
             if self._closed:
                 return
             self.history.append(text)
             del self.history[:-100]
             self.spoken += 1
-            if self.enabled:
+            if self.enabled and text != self._saying:            # a reminder does not start again what is being said
                 if priority:
-                    self._pending.clear()
+                    self._silence()
                 self._pending.append(text)
                 self._condition.notify()
         logger.info("Voice cue: %s", text)
+
+    def _silence(self):
+        """Forget the cues that wait and stop the one being said. The caller holds the lock."""
+        self._pending.clear()
+        self._saying = None
 
     def _speaker_loop(self):
         backends = self._backends()
@@ -127,30 +194,26 @@ class VoiceAlertSystem:
             logger.info("Voice playback ready via %s", name)
             while True:
                 with self._condition:
+                    self._saying = None
                     self._condition.wait_for(lambda: self._closed or self._pending)
                     if not self._pending:
                         return
-                    text = self._pending.popleft()
-                    self._speaking = True
+                    text = self._saying = self._pending.popleft()
                 try:
                     play(text)
                 except Exception as exc:
                     logger.warning("Voice playback via %s failed: %s", name, exc)
                     with self._condition:
-                        # Retry this cue unless a newer instruction is waiting.
-                        if not self._pending:
-                            self._pending.append(text)
+                        if self._saying is not None:          # not cut meanwhile, so the next voice says it
+                            self._pending.appendleft(text)
                     break
-                finally:
-                    with self._condition:
-                        self._speaking = False
             backend = next(backends, None)
         logger.error("Offline speech is unavailable. Guidance is still recorded in the log.")
 
     def discard_pending(self):
-        """Remove cues from the preceding run when a trial resets."""
+        """Drop the cues of the preceding run when a trial resets."""
         with self._condition:
-            self._pending.clear()
+            self._silence()
 
     def close(self, timeout: float = 15):
         with self._condition:
@@ -160,11 +223,6 @@ class VoiceAlertSystem:
             self._thread.join(timeout)
             if self._thread.is_alive():
                 logger.warning("Voice playback was still active at shutdown")
-
-    @property
-    def is_speaking(self) -> bool:
-        with self._condition:
-            return self._speaking
 
     @staticmethod
     def _cue(step: dict) -> str:

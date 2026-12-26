@@ -139,10 +139,13 @@ The pose classifier tracks camera-visible actions represented in its training da
 
 - `voice.enabled` turns spoken guidance on or off for the project. It defaults to on.
 - `voice.reminder_seconds` sets the interval for a step that has not been confirmed. It defaults to 20. Set it to 0 to disable reminders.
-- `voice.system_voice` selects an installed system voice. On macOS, list the installed names with `say -v '?'`.
-- `voice.piper_model` points to a local Piper `.onnx` voice. Keep its `.onnx.json` config beside it. When Piper and `ffplay` are available, the configured Piper voice takes precedence over the system voice.
+- `voice.system_voice` uses a voice installed on the computer instead of the bundled one, for another language or accent. On macOS, list the installed names with `say -v '?'`.
 
-Speech is synthesized offline from the configured text. Startup, confirmation, correction, reminder, and completion cues use the same selected voice.
+Without `system_voice` the program speaks with its own [bundled voice](../models/voice), in American English. It needs nothing else installed, except on Linux: `sudo apt install libportaudio2`. `VOICE_NUMBER` in `config/experiment_config.py` picks one of its eight speakers. It reads laboratory units in full, such as 5 µL, 10 mM, 37 °C and mg/mL.
+
+It knows only the Latin alphabet. For a sentence with other letters it says "Please read the screen", rather than leave a word out. Write Greek letters as words in the step's `voice_cue`: beta, not β. For cues in Hindi, name a Hindi voice, such as `Lekha` on macOS.
+
+Speech is made offline from the configured text. Startup, confirmation, correction, reminder and completion cues use the same voice. A new instruction or alarm cuts off the one being said. Only with the Windows system voice does it wait for its end.
 
 ### Learn from reviewed activity mistakes
 

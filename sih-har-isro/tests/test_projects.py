@@ -75,15 +75,17 @@ def test_custom_checkpoint_drives_order_and_spoken_instructions(tmp_path, tiny_l
         HARPipeline(project=project, headless=True)
 
 
-def test_loader_rejects_duplicate_ids_and_resolves_voice_asset(tmp_path):
+def test_loader_rejects_duplicate_ids_and_a_voice_it_no_longer_has(tmp_path):
     path = write_project(tmp_path, steps=[{"id": 3, "name": "Pick"}, {"id": 3, "name": "Place"}])
     with pytest.raises(ValueError, match="unique positive integer"):
         load_project(path)
 
-    path = write_project(tmp_path, voice={"piper_model": "voices/guide.onnx", "reminder_seconds": 0})
-    project = load_project(path)
-    assert project.piper_model == tmp_path / "voices/guide.onnx"
-    assert project.reminder_seconds == 0
+    path = write_project(tmp_path, voice={"piper_model": "voices/guide.onnx"})
+    with pytest.raises(ValueError, match="voice.piper_model"):
+        load_project(path)
+
+    path = write_project(tmp_path, voice={"reminder_seconds": 0})
+    assert load_project(path).reminder_seconds == 0
 
 
 def test_partial_video_starts_at_selected_project_id():

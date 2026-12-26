@@ -122,7 +122,7 @@ system), **train** (dataset/model production), **demo** (showcase videos),
 | `pose_backend.py` | 343 | MediaPipe wrapper; emits the 132-dim contract | live |
 | `rack_frame.py` | 400 | Re-expresses landmarks in the rack's frame (EMA-smoothed angle/scale, latched polarity). **Has partial uncommitted edits from pipeline-engineer** | live |
 | `state_machine.py` | 298 | Protocol order, 15-frame confirm buffer, skip/out-of-order callbacks | live |
-| `voice_alert.py` | 230 | Spoken prompts and warnings | live |
+| `voice_alert.py` | 276 | Spoken prompts and warnings, with the bundled voice in `models/voice` | live |
 | `logger.py` | 205 | Timestamped JSONL + text logs | live |
 | `stream_sender.py` | 136 | IP video stream | live |
 | `hmr_backend.py` | 215 | Optional 3D HMR adapter (hmr2/wham), same 132-dim contract; `HMR_BACKEND = "none"` | off |

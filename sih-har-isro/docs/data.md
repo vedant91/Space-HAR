@@ -5,6 +5,7 @@
 | Code, tests, documents | this repository |
 | Every model the program uses | [`models/`](../models), Git LFS |
 | Models that prove the score | [`models/cross_check/`](../models/cross_check) |
+| The voice, made by others, with its licences | [`models/voice/`](../models/voice) |
 | Videos to try the program with | [`samples/`](../samples) |
 | Recordings of the console | [`docs/videos/`](videos) |
 | NASA clips, with their source | [`dataset/nasa_iss/`](../dataset/nasa_iss) |

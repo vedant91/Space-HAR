@@ -19,7 +19,6 @@ class Project:
     voice_enabled: bool
     reminder_seconds: float
     system_voice: str | None
-    piper_model: Path | None
     library: str | None = None
     carry: dict | None = None     # named-object library: detector, objects, regions
 
@@ -147,13 +146,15 @@ def load_project(path: str | Path) -> Project:
         if type(interval) not in (int, float) or not math.isfinite(interval) or interval < 0:
             raise ValueError("voice.reminder_seconds must be a finite, nonnegative number")
         system_voice = _text(voice["system_voice"], "voice.system_voice") if "system_voice" in voice else None
-        piper = path.parent / _text(voice["piper_model"], "voice.piper_model") if "piper_model" in voice else None
+        if "piper_model" in voice:
+            raise ValueError("voice.piper_model is not supported any more. Remove it to use the bundled voice, "
+                             "or name an installed one in voice.system_voice")
         if library == "carry":
             check_carry_order(normalized)
             threshold = raw.get("threshold", 0.5)
             if type(threshold) not in (int, float) or not 0 < threshold <= 1:
                 raise ValueError("threshold must be between 0 and 1")
             carry["threshold"] = float(threshold)
-        return Project(project_id, name, tuple(normalized), checkpoint, enabled, interval, system_voice, piper, library, carry)
+        return Project(project_id, name, tuple(normalized), checkpoint, enabled, interval, system_voice, library, carry)
     except (OSError, ValueError) as exc:
         raise ValueError(f"Project {path}: {exc}") from exc
