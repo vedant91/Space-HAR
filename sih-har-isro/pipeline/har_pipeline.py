@@ -1056,16 +1056,34 @@ class HARPipeline:
             self._unchecked_since = None                  # nothing is left to check
         elif span >= RATE_SPAN_S:
             if since is None and self.rate < self._least_rate:
-                self._unchecked_since, self._last_pred = t, (0, 0.0)
-                self.state_machine.clear_evidence()
-                self._tell_check("check_paused", f"Steps are not being checked: only {self.rate} pictures a second are "
-                                                 f"analysed, at least {self._least_rate} are needed.")
-                self.voice.alert_unchecked()
+                self._pause_checking(t, f"only {self.rate} pictures a second are analysed, at least {self._least_rate} are needed.")
             elif since is not None and self.rate >= 1.25 * self._least_rate:
                 self._unchecked_since = None
                 self._tell_check("check_resumed", f"Steps are being checked again after {t - since:.0f} s.")
                 self.voice.alert_checked_again(step)
         return self._unchecked_since is None
+
+    def _pause_checking(self, t: float, why: str):
+        """What was seen before must not count afterwards. _enough_readings() notices when it can go on."""
+        self._unchecked_since, self._last_pred = t, (0, 0.0)
+        self.state_machine.clear_evidence()
+        self._tell_check("check_paused", f"Steps are not being checked: {why}")
+        self.voice.alert_unchecked()
+
+    def _camera_stalled(self):
+        """The camera has sent nothing for three seconds, and no error either. It may still go on."""
+        if self._running and self._unchecked_since is None and self.state_machine.current_step is not None:
+            self.rate = 0.0
+            self._pause_checking(time.monotonic(), "the camera sends no pictures.")
+            self._show([], *self._last_pred)
+
+    def _camera_lost(self):
+        """The camera's pictures have ended. That is a loss unless somebody stopped the run or all steps are confirmed."""
+        if self._running and self.state_machine.current_step is not None:
+            self._tell_check("camera_lost", "The camera has stopped sending pictures. Steps are no longer checked.")
+            self.voice.alert_camera_lost()
+            if self.monitor is not None:                   # now, because close() waits until the voice has finished
+                self.monitor.show(phase="ended", spoken=self._spoken_line(self._viz_t))
 
     def _tell_check(self, event, text):
         logger.warning(text)
@@ -1612,6 +1630,9 @@ class HARPipeline:
 
         while self._running:
             if self._playback is not None:
+                if self._file_fps is None and self._playback.stalled(RATE_SPAN_S):
+                    self._camera_stalled()
+                    continue
                 taken = self._playback.read()      # already stored; frames may have been left out
                 ret = taken is not None
                 if ret:
@@ -1622,6 +1643,8 @@ class HARPipeline:
                 if ret:
                     frame = self._store(frame, t_capture)
             if not ret:
+                if self._file_fps is None:
+                    self._camera_lost()
                 logger.info("Video source exhausted.")
                 break
 
@@ -1685,8 +1708,10 @@ class HARPipeline:
                     break
 
         # Cleanup
+        playback = self._playback
         self.close()
-        cap.release()
+        if playback is None or not playback.reading:       # releasing it under a read that hangs crashes the program
+            cap.release()
         if not self.headless and self.gui_queue is None:
             cv2.destroyAllWindows()
         logger.info("Pipeline stopped. Log: %s", self.exp_logger.get_log_path())

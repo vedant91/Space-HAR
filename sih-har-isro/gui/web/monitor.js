@@ -74,8 +74,8 @@ function forget() {
 
 function news(next) {
   if (next.run !== run) { forget(); run = next.run; }
+  if (next.t !== state.t) heard = performance.now();     // of an analysed picture: the monitor also writes without one
   state = next;
-  heard = performance.now();
   if (state.people) {                                    // also after the end, for a page opened then
     const now = performance.now(), last = poses.at(-1), boxed = boxes.at(-1);
     if (state.people.length) crewSeen = state.clock ?? 0;
@@ -222,6 +222,7 @@ const TOLD = {
   experiment_complete: () => ["All steps confirmed", "good"],
   check_paused: () => ["Steps are not being checked: too few pictures", "bad"],
   check_resumed: () => ["Steps are being checked again", "good"],
+  camera_lost: () => ["The camera has stopped. Steps are no longer checked", "bad"],
   uncertain: what => [`Unsure near step ${number(what.expected_step_id)}. Please check`, "warn"],
   stopped: () => ["Monitoring stopped by a fault", "bad"],
 };
@@ -237,12 +238,13 @@ function verdict() {
   const status = state.status, all = steps(), done = all.filter(s => s.status === "COMPLETED").length;
   const count = `${done} of ${all.length} steps confirmed`, holds = status?.recovery?.events ?? 0;
   const order = holds ? `${holds} ${holds === 1 ? "hold" : "holds"} corrected` : "all in order";
-  const wrong = (state.events ?? []).findLast(e => e.kind === "out_of_sequence");
+  const last = kind => (state.events ?? []).findLast(e => e.kind === kind), wrong = last("out_of_sequence");
   if (!link) return ["bad", "No connection", "This page has lost the monitor and keeps trying"];
   if (state.phase === "loading") return ["idle", "Starting", "Loading the models"];
   if (state.phase === "error") return ["bad", "Fault", state.error ?? "Monitoring stopped"];
   if (status?.experiment_complete) return ["good", "Complete", `${count}, ${order}`];
-  if (state.phase === "ended") return ["warn", state.stopped ? "Stopped" : "Video ended", `${count}. The experiment is not complete`];
+  if (last("camera_lost")) return ["bad", "Camera lost", "Steps are no longer checked. Check the cable, then press Use camera"];
+  if (state.phase === "ended") return ["warn", state.source && !state.stopped ? "Video ended" : "Stopped", `${count}. The experiment is not complete`];
   if (state.phase !== "live") return ["idle", "Connecting", ""];
   const few = silence() ? `No picture analysed for ${silence()} seconds` : status?.checking === false ? `Only ${state.rate} pictures a second` : "";
   if (few) return ["bad", "Not checking", `${few}. Close other programs or check the camera`];
@@ -297,7 +299,7 @@ function write() {
   put($("verdict").firstElementChild, word);
   put($("verdict").lastElementChild, why);
   list($("health"), health(), ([key, value, colour]) => [node("div", [node("dt", key), node("dd", value, { className: colour })])]);
-  put($("source"), state.source ?? (run === null ? "" : "Live"));
+  put($("source"), state.source ?? (live ? "Live" : ""));
   put($("message"), shown || frames.length ? "" : state.phase === "loading" ? "Loading the models" : live ? "Waiting for the first picture" : state.phase === "error" ? "No picture" : "");
   $("open").disabled = $("camera").disabled = !link || state.phase === "loading";
   $("again").disabled = !link || state.phase === "loading";
