@@ -21,6 +21,7 @@ from ipaddress import ip_address
 from itertools import count
 import json
 import logging
+import os
 from pathlib import Path
 import queue
 import re
@@ -83,8 +84,11 @@ class Monitor:
         self._orders, self._pipeline, self._files, self._mesh = queue.Queue(), None, tempfile.TemporaryDirectory(prefix="monitor-"), None
         handler = type("Handler", (Handler,), {"monitor": self})
         for attempt in range(20):                         # another monitor may hold the port
+            at = port and port + attempt                  # 0: any free one
             try:
-                self._server = Server(("0.0.0.0" if share else "127.0.0.1", port + attempt if port else 0), handler)
+                if at and answers(at):
+                    raise OSError(f"Port {at} is in use.")
+                self._server = Server(("0.0.0.0" if share else "127.0.0.1", at), handler)
                 break
             except OSError:
                 if attempt == 19:
@@ -286,9 +290,15 @@ class Monitor:
                 "machine": {**self.console.machine(), "share": self.network_url()}}
 
 
+def answers(port):
+    """Whether something listens there already: an address that may be reused must still never be shared."""
+    with socket.socket() as probe:
+        return probe.connect_ex(("127.0.0.1", port)) == 0
+
+
 class Server(ThreadingHTTPServer):
     daemon_threads = True
-    allow_reuse_address = False                           # on Windows that would let two monitors share a port
+    allow_reuse_address = os.name != "nt"                 # so a restarted monitor takes its port back at once
 
     def handle_error(self, request, client_address):
         logger.debug("page connection ended", exc_info=True)
@@ -407,7 +417,7 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError as exc:
             error = str(exc)
         except OSError as exc:
-            logger.exception("%s failed.", what.path)
+            logger.exception("A change asked for on the page failed.")   # the traceback names it
             error = f"This could not be saved: {exc.strerror or exc}."
         self.close_connection = True
         self._answer((error or "").encode(), "text/plain; charset=utf-8", HTTPStatus.BAD_REQUEST if error else HTTPStatus.OK)

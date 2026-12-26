@@ -29,6 +29,7 @@ this backwards silently mirrors every exported label.
 from __future__ import annotations
 
 import math
+import random
 from typing import Dict, List, Optional, Tuple
 
 import bpy
@@ -408,7 +409,7 @@ def _add_ik(rig: bpy.types.Object, coll) -> Dict[str, bpy.types.Object]:
 
 
 def apply_neutral_body_posture(rig: bpy.types.Object,
-                               rng: Optional["random.Random"] = None,
+                               rng: Optional[random.Random] = None,
                                tuck: float = 1.0) -> None:
     """Pose the legs and spine into the microgravity neutral body posture.
 

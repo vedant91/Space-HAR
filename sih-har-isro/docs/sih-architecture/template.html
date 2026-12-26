@@ -57,9 +57,9 @@ body.only{background:#fff}
 
 /* tables in the sidebar */
 table{border-collapse:collapse;width:100%;font-size:12.3px}
-td{border-bottom:1px solid #D1D5DB;padding:5px 6px;vertical-align:top;line-height:1.3}
-tr:last-child td{border-bottom:0}
-td:first-child{font-weight:700;width:128px}
+th,td{border-bottom:1px solid #D1D5DB;padding:5px 6px;vertical-align:top;line-height:1.3}
+tr:last-child>*{border-bottom:0}
+th{font-weight:700;width:128px;text-align:left}
 td.v{font-weight:700;white-space:nowrap;text-align:right}
 .key{display:flex;flex-direction:column;gap:7px;font-size:12.3px;line-height:1.32}
 .key>div{display:grid;grid-template-columns:24px 1fr;gap:6px;align-items:start}
@@ -193,24 +193,24 @@ svg.wires{position:absolute;left:0;top:0;width:1920px;height:1080px;pointer-even
   <div class="ct" style="left:1530px;top:118px;width:350px;height:334px">
     <div class="th l">{{i:target}} Problem statement → our answer</div>
     <table>
-      <tr><td>Recognise each step</td><td>BiLSTM over 3 s of pose and object features</td></tr>
-      <tr><td>Suggest the next step</td><td>protocol engine reads protocol.json and speaks step N+1</td></tr>
-      <tr><td>Catch skipped / out-of-order steps</td><td>order check, then HOLD until the missed step is done</td></tr>
-      <tr><td>Voice alerts</td><td>offline TTS, only after the entropy gate</td></tr>
-      <tr><td>Log and live stream</td><td>JSONL + TXT log, UDP stream, MP4</td></tr>
-      <tr><td>Microgravity, suited crew</td><td>upright view, rack frame and HMR3DNet handle any body roll</td></tr>
-      <tr><td>Offline, on board</td><td>one RTX 3050 laptop, no network calls</td></tr>
+      <tr><th scope="row">Recognise each step</th><td>BiLSTM over 3 s of pose and object features</td></tr>
+      <tr><th scope="row">Suggest the next step</th><td>protocol engine reads protocol.json and speaks step N+1</td></tr>
+      <tr><th scope="row">Catch skipped / out-of-order steps</th><td>order check, then HOLD until the missed step is done</td></tr>
+      <tr><th scope="row">Voice alerts</th><td>offline TTS, only after the entropy gate</td></tr>
+      <tr><th scope="row">Log and live stream</th><td>JSONL + TXT log, UDP stream, MP4</td></tr>
+      <tr><th scope="row">Microgravity, suited crew</th><td>upright view, rack frame and HMR3DNet handle any body roll</td></tr>
+      <tr><th scope="row">Offline, on board</th><td>one RTX 3050 laptop, no network calls</td></tr>
     </table>
   </div>
 
   <div class="ct" style="left:1530px;top:468px;width:350px;height:246px">
     <div class="th l">{{i:chart-no-axes-column}} Measured on held-out takes</div>
     <table>
-      <tr><td>Box detector</td><td>YOLOv8n, mAP@50</td><td class="v">0.934</td></tr>
-      <tr><td>3D pose, 60° roll</td><td>pretrained HMR → ours</td><td class="v">0.00 → 0.77</td></tr>
-      <tr><td>3D pose, inverted</td><td>pretrained HMR → ours</td><td class="v">0.60 → 0.91</td></tr>
-      <tr><td>Step classifier</td><td>unseen takes</td><td class="v">73%</td></tr>
-      <tr><td>Live speed</td><td>RTX 3050, end to end</td><td class="v">14–16 FPS</td></tr>
+      <tr><th scope="row">Box detector</th><td>YOLOv8n, mAP@50</td><td class="v">0.934</td></tr>
+      <tr><th scope="row">3D pose, 60° roll</th><td>pretrained HMR → ours</td><td class="v">0.00 → 0.77</td></tr>
+      <tr><th scope="row">3D pose, inverted</th><td>pretrained HMR → ours</td><td class="v">0.60 → 0.91</td></tr>
+      <tr><th scope="row">Step classifier</th><td>unseen takes</td><td class="v">73%</td></tr>
+      <tr><th scope="row">Live speed</th><td>RTX 3050, end to end</td><td class="v">14–16 FPS</td></tr>
     </table>
     <div class="note">Exactly 90° edge-on is still weak (0.07); the fusion gate falls back to 2D there.</div>
   </div>
