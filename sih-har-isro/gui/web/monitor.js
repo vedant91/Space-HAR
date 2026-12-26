@@ -15,20 +15,22 @@ let play = null, pace = 1, arrived = 0, shown = null, crewSeen = 0, factsAt = 0;
 
 // ── the stream ───────────────────────────────────────────────────────────
 
-async function listen() {
-  for (;;) {
-    try {
-      operator = (await (await fetch("/me")).json()).operator;
-      $("tabs").hidden = $("controls").hidden = $("answers").hidden = !operator;
-      turnPage();
-      await receive((await fetch("/live")).body.getReader());
-    } catch (error) {
-      console.warn("stream", error);
-    }
-    link = false;
-    write();
-    await new Promise(done => setTimeout(done, 1000));
-  }
+// Reconnects for as long as the page is open: the program behind it may be restarted.
+function listen() {
+  follow()
+    .catch(error => console.warn("stream", error))
+    .finally(() => {
+      setTimeout(listen, 1000);
+      link = false;
+      write();
+    });
+}
+
+async function follow() {
+  operator = (await (await fetch("/me")).json()).operator;
+  $("tabs").hidden = $("controls").hidden = $("answers").hidden = !operator;
+  turnPage();
+  await receive((await fetch("/live")).body.getReader());
 }
 
 async function receive(reader) {
@@ -46,7 +48,7 @@ async function receive(reader) {
       const head = new DataView(have.buffer, have.byteOffset), size = head.getUint32(0, true);
       if (have.length < 5 + size) break;
       const body = have.slice(5, 5 + size);
-      if (have[4] === 1) picture(body);
+      if (have[4] === 1) picture(body).catch(error => console.warn("picture", error));
       if (have[4] === 2) news(JSON.parse(new TextDecoder().decode(body)));
       have = have.subarray(5 + size);
     }
@@ -356,7 +358,7 @@ $("views").onclick = e => { if (e.target.dataset.view) scene?.look(e.target.data
 
 try {
   scene = new Scene($("model"), $("ink"), $("room"));
-  fetch("/mesh").then(answer => answer.arrayBuffer()).then(bytes => scene.setMesh(bytes));
+  fetch("/mesh").then(answer => answer.arrayBuffer()).then(bytes => scene.setMesh(bytes)).catch(error => console.warn("mesh", error));
 } catch (error) {
   put($("nobody"), error.message);
 }

@@ -1,5 +1,5 @@
 // The pages beside the monitor: choose and write experiments, read past runs, change settings.
-import { $, ask, list, minutes, node, notice, put } from "/ui.js";
+import { $, ask, list, minutes, node, notice } from "/ui.js";
 
 let data = null, chosen = "", current = () => ({});
 
@@ -41,7 +41,7 @@ const maySwitch = name => !current().live || confirm(`Stop the running experimen
 const show = async (path, body) => { if (await ask(path, body)) location.hash = "#monitor"; };
 
 /** `of`: "experiment=…&" for a chosen experiment, "" for the one that is running. */
-const useCamera = (name, of) => { if (maySwitch(name)) show(`/camera?${of}`); };
+const useCamera = (name, of) => { if (maySwitch(name)) void show(`/camera?${of}`); };  // not awaited: ask() reports its own errors
 
 function useVideo(name, of) {
   const file = $("file");
@@ -50,7 +50,7 @@ function useVideo(name, of) {
     file.value = "";
     if (!video || !maySwitch(name)) return;
     notice(`Opening ${video.name}`);
-    show(`/open?name=${encodeURIComponent(video.name)}&${of}`, video);
+    void show(`/open?name=${encodeURIComponent(video.name)}&${of}`, video);
   };
   file.click();
 }
@@ -80,9 +80,10 @@ function edit(e) {
   async function check() {                                // which steps can the camera confirm?
     const mine = ++asked, filled = texts().filter(i => i.value.trim());
     const query = filled.map(i => `step=${encodeURIComponent(i.value)}`).join("&");
-    const crew = filled.length ? await (await fetch(`/draft?${query}`)).json().catch(() => []) : [];
+    // No answer shows nothing: an empty list would claim that the camera confirms every step.
+    const crew = filled.length ? await fetch(`/draft?${query}`).then(answer => answer.json()).catch(error => console.warn("draft", error)) : [];
     if (mine !== asked) return;
-    texts().forEach(i => i.parentElement.querySelector("em").replaceWith(filled.includes(i) ? who(crew[filled.indexOf(i)]) : node("em")));
+    texts().forEach(i => i.parentElement.querySelector("em").replaceWith(crew && filled.includes(i) ? who(crew[filled.indexOf(i)]) : node("em")));
   }
   function count() {
     [...rows.children].forEach((row, i, all) => {
@@ -92,7 +93,7 @@ function edit(e) {
       up.disabled = i === 0;
       down.disabled = i === all.length - 1;
     });
-    check();
+    void check();
   }
   function add(text = "") {
     const input = node("input", "", { value: text, maxLength: 160 });
@@ -194,7 +195,7 @@ async function settings() {
     const now = Object.fromEntries(Object.entries(inputs).map(([key, i]) => [key, i.type === "checkbox" ? i.checked : i.type === "number" ? Math.round(Number(i.value)) : i.value.trim()]));
     const changed = Object.fromEntries(Object.entries(now).filter(([key, value]) => value !== data.settings[key]));
     if (!Object.keys(changed).length) return notice("Nothing has changed");
-    if (await ask("/settings", changed)) { notice("Settings saved. They apply from now on"); settings(); }
+    if (await ask("/settings", changed)) { notice("Settings saved. They apply from now on"); await settings(); }
   };
   const { machine: m, settings: s } = data;
   list($("about"), [

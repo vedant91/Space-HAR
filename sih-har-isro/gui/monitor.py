@@ -21,6 +21,7 @@ from ipaddress import ip_address
 from itertools import count
 import json
 import logging
+import os
 from pathlib import Path
 import queue
 import re
@@ -288,7 +289,15 @@ class Monitor:
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True
-    allow_reuse_address = False                           # on Windows that would let two monitors share a port
+    allow_reuse_address = os.name != "nt"                 # so a restarted monitor takes its port back at once
+
+    def server_bind(self):
+        port = self.server_address[1]
+        if port:                                          # reusing an address must never mean sharing a port
+            with socket.socket() as probe:
+                if probe.connect_ex(("127.0.0.1", port)) == 0:
+                    raise OSError(f"Port {port} is in use.")
+        super().server_bind()
 
     def handle_error(self, request, client_address):
         logger.debug("page connection ended", exc_info=True)
@@ -407,7 +416,7 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError as exc:
             error = str(exc)
         except OSError as exc:
-            logger.exception("%s failed.", what.path)
+            logger.exception("A change asked for on the page failed.")   # the traceback names it
             error = f"This could not be saved: {exc.strerror or exc}."
         self.close_connection = True
         self._answer((error or "").encode(), "text/plain; charset=utf-8", HTTPStatus.BAD_REQUEST if error else HTTPStatus.OK)

@@ -125,7 +125,6 @@ system), **train** (dataset/model production), **demo** (showcase videos),
 | `voice_alert.py` | 230 | Spoken prompts and warnings | live |
 | `logger.py` | 205 | Timestamped JSONL + text logs | live |
 | `stream_sender.py` | 136 | IP video stream | live |
-| `gravity_detector.py` | 535 | Stability / "g-level" classification from pose jitter; feeds the HUD | live |
 | `hmr_backend.py` | 215 | Optional 3D HMR adapter (hmr2/wham), same 132-dim contract; `HMR_BACKEND = "none"` | off |
 
 ### `tools/` — dataset, training and scoring utilities

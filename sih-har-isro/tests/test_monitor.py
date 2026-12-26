@@ -82,6 +82,20 @@ class Run:
         self.repeated += 1
 
 
+def test_a_restarted_monitor_is_back_on_its_port(console):
+    """The open page keeps asking at the same address. A second monitor beside it still takes another one."""
+    first = Monitor(port=0, console=console())
+    assert ask(first, "GET", "/me")[0] == 200            # the server hangs up first, which leaves the port closing
+    first.close()
+    second = Monitor(port=first.port, console=console())
+    third = Monitor(port=first.port, console=console(), share=True)
+    try:
+        assert second.port == first.port != third.port
+    finally:
+        second.close()
+        third.close()
+
+
 def test_only_the_machine_itself_gives_orders(make):
     m, run = make(), Run()
     m.attach(run)
