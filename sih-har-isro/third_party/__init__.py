@@ -1,1 +1,1 @@
-"""Code of others. Sources, licences and the one file we changed: models/voice/README.md."""
+"""Code of others. Sources, licences and what we changed: models/voice/README.md."""
