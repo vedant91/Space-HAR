@@ -48,6 +48,7 @@ from config.experiment_config import (
     LSTM_PATH, LSTM_ONNX_PATH, MODEL_FEATURE_DIM,
 )
 from config.project import Project, load_project
+from pipeline.checkpoint import load_checkpoint  # noqa: E402
 from pipeline.features import ABSENT, CASE_LAYOUT, LAYOUT_DIMS, contract_of  # noqa: E402
 from pipeline.provenance import require_matching_tensors, sha256_file  # noqa: E402
 
@@ -466,13 +467,7 @@ def _export_lstm_onnx(model_pt_path: str, onnx_path: str = None):
         logger.error("Model not found at %s — cannot export ONNX.", model_pt_path)
         return
     try:
-        # weights_only=False is required: torch 2.6 flipped this default to
-        # True, and these checkpoints carry non-tensor metadata (label maps,
-        # val_acc) alongside the state dict. Without it the ONNX export dies
-        # with "Weights only load failed" immediately after a successful
-        # training run - so the .pt exists but the .onnx the pipeline prefers
-        # never appears, silently falling back to the slower PyTorch path.
-        ckpt = torch.load(model_pt_path, map_location="cpu", weights_only=False)
+        ckpt = load_checkpoint(model_pt_path)
         model = HARLSTMClassifier(
             feature_dim=ckpt["feature_dim"],
             hidden_size=ckpt["hidden_size"],

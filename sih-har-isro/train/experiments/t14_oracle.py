@@ -38,8 +38,9 @@ def load_split(d: str):
 
 def predict(ckpt_path: str, X: np.ndarray) -> np.ndarray:
     import torch
+    from pipeline.checkpoint import load_checkpoint
     from train.train_lstm import HARLSTMClassifier
-    ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    ck = load_checkpoint(ckpt_path)
     m = HARLSTMClassifier(ck["feature_dim"], ck["hidden_size"], ck["num_layers"],
                           ck["num_classes"])
     m.load_state_dict(ck["model_state"])

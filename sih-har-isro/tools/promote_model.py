@@ -54,10 +54,10 @@ LSTM_KEYS = ("model_state", "feature_dim", "hidden_size", "num_layers", "num_cla
 
 def load_lstm(ckpt_path: Path):
     """Return (model, ckpt), or exit if this is not an LSTM checkpoint."""
-    import torch
+    from pipeline.checkpoint import load_checkpoint
     from train.train_lstm import HARLSTMClassifier
 
-    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    ckpt = load_checkpoint(ckpt_path)
     missing = [k for k in LSTM_KEYS if not (isinstance(ckpt, dict) and k in ckpt)]
     if missing:
         sys.exit(f"refusing {ckpt_path}: not an LSTM checkpoint (missing {missing})")

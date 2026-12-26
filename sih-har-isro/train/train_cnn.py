@@ -564,9 +564,11 @@ def _onnx_destination(model_pt_path: str) -> Path:
 
 def _export_onnx(model_pt_path: str):
     """Export trained model to ONNX for CPU-optimized inference."""
+    from pipeline.checkpoint import load_checkpoint
+
     onnx_path = _onnx_destination(model_pt_path)
     try:
-        ckpt  = torch.load(model_pt_path, map_location="cpu", weights_only=False)
+        ckpt  = load_checkpoint(model_pt_path)
         model = HARActivityCNN(
             in_channels=ckpt["in_channels"],
             num_classes=ckpt["num_classes"],

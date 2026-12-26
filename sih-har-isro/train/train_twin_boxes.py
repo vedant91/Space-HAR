@@ -8,6 +8,7 @@ import torch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from pipeline.checkpoint import load_yolo_checkpoint
 from pipeline.yolo_detector import CLASSES, DEFAULT_WEIGHTS
 
 
@@ -31,7 +32,7 @@ def list_depth_takes(root, work):
 def mix(initial, trained, share, out):
     """`share` of the trained weights and the rest of those it started from. The new
     pictures show few scenes; what the finder knew of others is kept this way."""
-    old, new = (torch.load(p, map_location="cpu", weights_only=False) for p in (initial, trained))
+    old, new = (load_yolo_checkpoint(p) for p in (initial, trained))
     before = (old.get("ema") or old["model"]).float().state_dict()
     model = (new.get("ema") or new["model"]).float()
     model.load_state_dict({k: v if not v.is_floating_point() else (1 - share) * before[k] + share * v

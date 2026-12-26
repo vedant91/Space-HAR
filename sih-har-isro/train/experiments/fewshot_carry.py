@@ -6,8 +6,8 @@ from types import SimpleNamespace
 APP = Path(__file__).resolve().parents[2]; sys.path[:0] = [str(APP), str(APP / "tools")]
 import build_sequences as bs
 import evaluate_carry as ec
+from pipeline.har_pipeline import to_frame_size  # `pipeline` before Ultralytics: restricted model loading
 from ultralytics import YOLO
-from pipeline.har_pipeline import to_frame_size
 shots, conf = int(sys.argv[1]), float(sys.argv[2])
 model = YOLO(str(APP / f"runs/fewshot/seed0/shots{shots}/yolo/weights/best.pt")); names = {0: "red_box", 1: "yellow_box"}
 orig = bs._frame_inputs

@@ -353,12 +353,13 @@ class HMRBackend:
         instead of ROMP's real-photo pretraining - see that module's
         docstring for why. Checkpoint from train/train_hmr3d.py."""
         import torch
+        from pipeline.checkpoint import load_checkpoint
         from train.hmr3d_model import HMR3DNet
         ckpt_path = Path(__file__).resolve().parent.parent / "models" / "hmr3d_net.pt"
         if not ckpt_path.exists():
             raise FileNotFoundError(
                 f"custom HMR checkpoint missing: {ckpt_path} (train it with train/train_hmr3d.py)")
-        ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+        ckpt = load_checkpoint(ckpt_path)
         model = HMR3DNet(pretrained=False)
         model.load_state_dict(ckpt["model_state"])
         model.eval()
