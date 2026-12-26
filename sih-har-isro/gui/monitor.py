@@ -84,8 +84,11 @@ class Monitor:
         self._orders, self._pipeline, self._files, self._mesh = queue.Queue(), None, tempfile.TemporaryDirectory(prefix="monitor-"), None
         handler = type("Handler", (Handler,), {"monitor": self})
         for attempt in range(20):                         # another monitor may hold the port
+            at = port and port + attempt                  # 0: any free one
             try:
-                self._server = Server(("0.0.0.0" if share else "127.0.0.1", port + attempt if port else 0), handler)
+                if at and answers(at):
+                    raise OSError(f"Port {at} is in use.")
+                self._server = Server(("0.0.0.0" if share else "127.0.0.1", at), handler)
                 break
             except OSError:
                 if attempt == 19:
@@ -287,17 +290,15 @@ class Monitor:
                 "machine": {**self.console.machine(), "share": self.network_url()}}
 
 
+def answers(port):
+    """Whether something listens there already: an address that may be reused must still never be shared."""
+    with socket.socket() as probe:
+        return probe.connect_ex(("127.0.0.1", port)) == 0
+
+
 class Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = os.name != "nt"                 # so a restarted monitor takes its port back at once
-
-    def server_bind(self):
-        port = self.server_address[1]
-        if port:                                          # reusing an address must never mean sharing a port
-            with socket.socket() as probe:
-                if probe.connect_ex(("127.0.0.1", port)) == 0:
-                    raise OSError(f"Port {port} is in use.")
-        super().server_bind()
 
     def handle_error(self, request, client_address):
         logger.debug("page connection ended", exc_info=True)
