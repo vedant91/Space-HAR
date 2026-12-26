@@ -86,7 +86,7 @@ The eight steps: approach the main box, open it, pick, examine and place the red
 | Complete runs followed to the end, 8 of 8 steps | **15 of 15** |
 | Runs with a false alarm | **0 of 18** |
 | Runs with a wrong or missing step that were noticed | 2 of 3 |
-| Boxes in view that were found | 96.1% |
+| Boxes in view that were found (the box finder had trained on 12 of these 18 runs) | 96.1% |
 
 **Not naming steps that nobody does.** On eight NASA clips without a payload: 0 of 2,184 readings name a step.
 
