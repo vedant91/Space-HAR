@@ -11,6 +11,7 @@ Consumes the gui_queue events emitted by pipeline.har_pipeline.HARPipeline:
   ("experiment_complete", summary)
   ("uncertain", {"expected_step_id", "lstm_step", "lstm_confidence", "cnn_step", "cnn_confidence"})
   ("stopped", error)              - the live loop broke off; nothing follows
+  ("camera_lost", None)           - the camera sends no more pictures; nothing follows
 
 Renders live video, a step checklist colored by status, current/next step,
 elapsed time, and a transient alert banner for skip/out-of-sequence/recovery
@@ -170,6 +171,8 @@ class Dashboard(QMainWindow):
                     self._show_alert(f"Step {self._number_of(payload)} recovered", "#1f8a3b")
                 elif kind == "stopped":
                     self._on_stopped(payload)
+                elif kind == "camera_lost":
+                    self._on_stopped("The camera has stopped. Check the cable.")
                 elif kind == "experiment_complete":
                     self._show_alert("Experiment complete", "#1f8a3b")
                 elif kind == "uncertain":

@@ -85,7 +85,9 @@ def test_recording_stream_and_voice_change_while_it_runs(tmp_path, monkeypatch, 
     assert [count(first), count(second)] == [6, 9]
 
 
-def test_the_window_no_longer_looks_alive_after_the_loop_stopped(monkeypatch):
+@pytest.mark.parametrize("last, why", [(("stopped", "TypeError('a fault')"), "TypeError('a fault')"), (("camera_lost", None), "camera")],
+                         ids=["fault", "camera_lost"])
+def test_the_window_no_longer_looks_alive_after_the_loop_stopped(last, why, monkeypatch):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     widgets = pytest.importorskip("PyQt6.QtWidgets")
     from gui.qt_dashboard import Dashboard
@@ -97,9 +99,9 @@ def test_the_window_no_longer_looks_alive_after_the_loop_stopped(monkeypatch):
     window._drain_queue()
     assert "active" in window.footer_label.text() and window.confirm.isEnabled()
 
-    events.put(("stopped", "TypeError('a fault')"))
+    events.put(last)
     window._drain_queue()
-    assert "MONITORING STOPPED" in window.alert_label.text() and "TypeError('a fault')" in window.alert_label.text()
+    assert "MONITORING STOPPED" in window.alert_label.text() and why in window.alert_label.text()
     assert "active" not in window.footer_label.text()
     window.confirm.click()
     assert confirmed == []                    # nobody would act on it

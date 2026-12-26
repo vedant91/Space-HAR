@@ -57,6 +57,11 @@ class Playback:
                 self._new.notify_all()
             i += 1
 
+    def stalled(self, seconds):
+        """Waits for the next frame or the end. True when neither has come within this time."""
+        with self._new:
+            return not self._new.wait_for(lambda: self._frame is not None or self._ended, seconds)
+
     def read(self):
         """The newest (number, time, frame) nobody has taken yet; waits for one. None after the last."""
         with self._new:
@@ -73,5 +78,10 @@ class Playback:
             self._stopping = True
             self._new.notify_all()
         self._thread.join(10)
-        if self._thread.is_alive():
+        if self.reading:
             logger.warning("The video source did not end within 10 s.")
+
+    @property
+    def reading(self):
+        """Whether the source is still in use. After stop() that means it hangs."""
+        return self._thread.is_alive()
