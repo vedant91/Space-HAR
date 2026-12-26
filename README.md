@@ -98,7 +98,7 @@ The eight steps: approach the main box, open it, pick, examine and place the red
 | Real crew aboard the ISS | 53 of 55 | 91% |
 | Spacesuits in AI-made clips | 35 of 40 | 77% |
 
-**Speed.** 15 to 22 readings a second on a MacBook with M1 Pro, everything included. Not yet measured on other machines.
+**Speed.** 15 to 22 readings a second on a MacBook with M1 Pro, everything included. An alarm cuts off the instruction being spoken and is heard 0.2 seconds after it is raised. Not yet measured on other machines.
 
 How each number was measured, with its weak spots: [steps and boxes](sih-har-isro/docs/bas-perception.md), [3D body](sih-har-isro/docs/body-3d.md), [models and score files](sih-har-isro/models/cross_check).
 
@@ -113,6 +113,7 @@ cd Space-HAR/sih-har-isro
 python -m venv .venv
 source .venv/bin/activate            # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
+sudo apt install libportaudio2       # only on Linux, for the voice
 ```
 
 Then start it. The console opens in the browser.
@@ -143,7 +144,7 @@ The stream needs [ffmpeg](https://ffmpeg.org). [Everything the console can do](s
 | Offline processing beside a fixed payload camera | [`pipeline/har_pipeline.py`](sih-har-isro/pipeline/har_pipeline.py); video leaves the machine only when you switch on the stream or `--share` |
 | Data and models for objects, pose and hand-object interaction | [`blender/`](sih-har-isro/blender), [`pipeline/yolo_detector.py`](sih-har-isro/pipeline/yolo_detector.py), [`pipeline/carry.py`](sih-har-isro/pipeline/carry.py) |
 | The next step, at the start and after each step | [`pipeline/state_machine.py`](sih-har-isro/pipeline/state_machine.py) |
-| A voice alarm when a step is skipped or out of order | [`pipeline/voice_alert.py`](sih-har-isro/pipeline/voice_alert.py) |
+| A voice alarm when a step is skipped or out of order | [`pipeline/voice_alert.py`](sih-har-isro/pipeline/voice_alert.py), with [its own offline voice](sih-har-isro/models/voice) |
 | A light, structured text file with times and outcomes | [`pipeline/logger.py`](sih-har-isro/pipeline/logger.py): text and JSON lines |
 | Video to a given IP address, and stored locally | [`pipeline/stream_sender.py`](sih-har-isro/pipeline/stream_sender.py), Past runs page |
 | A graphical interface | [`gui/`](sih-har-isro/gui) |
@@ -153,6 +154,7 @@ The stream needs [ffmpeg](https://ffmpeg.org). [Everything the console can do](s
 
 - **No real recording of the whole experiment exists yet.** The step scores come from renders. On AI-made clips the program mostly stays silent: it named the right step in 55 of 235 readings and a wrong one in 33.
 - **A short step that is left out can go unnoticed.** One of three such runs was missed: "examine" was skipped, and the model believed it had seen it.
+- **It needs 10 readings a second.** On a slower or busy computer it can confirm a step that was left out. In replays of the sample at 4 to 8 readings a second 9 of 16 did, at 10 to 30 none of 12. The console shows the rate under Analysis.
 - **Depth comes from one camera.** The 3D body is an estimate, and it is for display. It does not decide about steps.
 - **An AI model placed the joint labels for the real and AI-made clips,** not a person.
 - Figures from before 22 December 2026, in older documents and slides, are withdrawn. The renderer had a fault then: [what went wrong](sih-har-isro/docs/object-carry.md).
@@ -170,7 +172,8 @@ sih-har-isro/
 ├── samples/       videos to try it with
 ├── blender/       the digital twin that makes the training data
 ├── train/ tools/  training and measuring
-├── tests/         266 tests
+├── third_party/   code of others: the text reader of the voice
+├── tests/         nearly 300 tests
 └── docs/          how it works and how well
 ```
 

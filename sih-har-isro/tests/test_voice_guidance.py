@@ -1,7 +1,15 @@
+import os
 import queue
+import sys
 import threading
+import time
 
-from config.experiment_config import STEP_ALARM_FRAMES, VOICE_REMINDER_INTERVAL_SEC
+import numpy as np
+import pytest
+
+from config.experiment_config import EXPERIMENT_STEPS, STEP_ALARM_FRAMES, VOICE_REMINDER_INTERVAL_SEC
+from main import model_problem
+from pipeline import voice_alert
 from pipeline.har_pipeline import HARPipeline
 from pipeline.voice_alert import VoiceAlertSystem
 
@@ -64,7 +72,11 @@ def test_procedure_is_guided_with_a_full_dashboard_queue(tiny_lstm_ckpt):
         pipeline.close()
 
 
-def test_voice_worker_falls_back_and_replaces_pending_cues(monkeypatch):
+@pytest.mark.parametrize("meanwhile, said", [
+    (lambda voice: voice.speak("Another cue"), ["First cue", "Another cue"]),
+    (lambda voice: (voice.speak("Another cue"), voice.speak("Alarm", priority=True)), ["Alarm"]),
+    (lambda voice: (voice.switch(False), voice.switch(True), voice.speak("Another cue")), ["Another cue"])])
+def test_the_next_voice_goes_on_where_one_failed(monkeypatch, meanwhile, said):
     entered = threading.Event()
     release = threading.Event()
     heard = []
@@ -83,9 +95,256 @@ def test_voice_worker_falls_back_and_replaces_pending_cues(monkeypatch):
     try:
         voice.speak("First cue")
         assert entered.wait(timeout=3)
-        voice.speak("Old pending guidance")
-        voice.speak("Current instruction", priority=True)
+        meanwhile(voice)
     finally:
         release.set()
         voice.close()
-    assert heard == ["Current instruction"]
+    assert heard == said
+
+
+class Speaker:
+    """Stands in for the `sounddevice` module, so that a test makes no sound. A sound lasts until it is stopped,
+    or ends at once with `ends`."""
+
+    def __init__(self):
+        self.sounds, self.active, self.ends = queue.Queue(), False, False
+        self.plugged_in = self.output = "loudspeaker"
+
+    def play(self, sound, rate):
+        assert rate == 24000
+        self.active = not self.ends
+        self.sounds.put(sound)
+
+    def stop(self):
+        self.active = False
+
+    def get_stream(self):
+        return self
+
+    def _terminate(self):
+        self.output = None
+
+    def _initialize(self):                    # PortAudio looks here, and only here, where the sound goes
+        self.output = self.plugged_in
+
+
+@pytest.fixture
+def speaker(monkeypatch, tmp_path):
+    """No way to a real voice: the sound output is a stand-in and no speech program is found."""
+    speaker = Speaker()
+    monkeypatch.setitem(sys.modules, "sounddevice", speaker)
+    monkeypatch.setitem(sys.modules, "pyttsx3", None)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    return speaker
+
+
+@pytest.fixture
+def bundled(speaker):
+    if problem := model_problem(voice_alert.MODEL):
+        pytest.skip(f"the voice model is {problem}")
+    return speaker
+
+
+@pytest.fixture
+def system_voice(speaker, tmp_path):
+    """A speech program that has no voice "Nobody" and speaks for 30 s, or until `end`. Returns a function that waits
+    for its nth cue."""
+    if os.name == "nt":
+        pytest.skip("the stand-in is a shell script")
+    log = tmp_path / "said.txt"
+    program = tmp_path / ("say" if sys.platform == "darwin" else "espeak-ng")
+    program.write_text(f'''#!/bin/sh
+case "$*" in *Nobody*) exit 1;; esac
+for text; do :; done
+echo "$$ $text" >> "{log}"
+i=0
+while [ ! -e "{tmp_path}/end$$" ] && [ $i -lt 600 ]; do /bin/sleep .05; i=$((i+1)); done
+''')
+    program.chmod(0o755)
+
+    def said(n):
+        until = time.monotonic() + 5
+        while time.monotonic() < until:
+            lines = log.read_text().splitlines() if log.exists() else []
+            if len(lines) >= n:
+                process, text = lines[n - 1].split(" ", 1)
+                return int(process), text
+            time.sleep(.01)
+        raise AssertionError(f"cue {n} was not spoken within 5 s")
+
+    def end(process):
+        (tmp_path / f"end{process}").touch()
+        assert gone(process)
+        time.sleep(.2)                                      # until the worker waits for the next cue
+    said.end = end
+    return said
+
+
+def gone(process):
+    until = time.monotonic() + 5
+    while time.monotonic() < until:
+        try:
+            os.kill(process, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(.01)
+    return False
+
+
+def finish(voice):
+    voice.switch(False)
+    voice.close()
+
+
+def test_the_bundled_voice_has_a_sound_for_every_step(bundled):
+    bundled.ends = True
+    voice = VoiceAlertSystem()
+    for step in EXPERIMENT_STEPS:
+        voice.speak(voice._cue(step))
+    voice.close(60)
+    sounds = list(bundled.sounds.queue)
+    assert len(sounds) == len(EXPERIMENT_STEPS) == 8
+    for sound in sounds:
+        assert sound.dtype == np.float32 and 24000 < len(sound) < 6 * 24000
+        assert .5 < np.abs(sound).max() <= 1
+
+
+def test_an_alarm_does_not_wait_for_the_instruction_being_spoken(bundled):
+    voice = VoiceAlertSystem()
+    try:
+        voice.alert_repeat(EXPERIMENT_STEPS[0])
+        instruction = bundled.sounds.get(timeout=30)
+        voice.alert_skip(2, EXPERIMENT_STEPS[1])
+        alarm = bundled.sounds.get(timeout=5)
+    finally:
+        finish(voice)
+    assert len(alarm) < 1.2 * 24000 < len(instruction)      # only "Pause.", not first the sound of the whole cue
+    assert np.abs(alarm[:1200]).max() > .02                 # and no quiet moment before it
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="only macOS asks PortAudio again")
+def test_the_voice_follows_a_headset_plugged_in_during_the_run(bundled):
+    voice = VoiceAlertSystem()
+    voice.speak("Ready.")
+    bundled.sounds.get(timeout=30)
+    assert bundled.output == "loudspeaker"
+    bundled.plugged_in = "headset"
+    voice.speak("Pause.", priority=True)
+    bundled.sounds.get(timeout=30)
+    assert bundled.output == "headset"
+    finish(voice)
+
+
+def test_an_alarm_stops_the_system_voice(system_voice):
+    voice = VoiceAlertSystem(system_voice="Alex")
+    try:
+        voice.speak("Step 1. Approach the main box.")
+        process, _ = system_voice(1)
+        voice.speak("Pause.", priority=True)
+        assert system_voice(2)[1] == "Pause."
+        assert gone(process)
+    finally:
+        finish(voice)
+
+
+@pytest.mark.parametrize("silence", [lambda voice: voice.switch(False), VoiceAlertSystem.discard_pending])
+def test_switching_the_voice_off_or_starting_again_ends_the_cue_being_spoken(system_voice, silence):
+    voice = VoiceAlertSystem(system_voice="Alex")
+    try:
+        voice.speak("Step 1. Approach the main box.")
+        process, _ = system_voice(1)
+        silence(voice)
+        assert gone(process)
+    finally:
+        finish(voice)
+
+
+def test_a_reminder_of_what_is_being_said_does_not_start_it_again(system_voice):
+    voice = VoiceAlertSystem(system_voice="Alex")
+    try:
+        voice.speak("Pause. Step 2 has not been confirmed.", priority=True)
+        process, _ = system_voice(1)
+        voice.speak("Pause. Step 2 has not been confirmed.", priority=True)
+        voice.speak("Step 3.")
+        time.sleep(.3)
+        os.kill(process, 0)                                 # still speaking
+        system_voice.end(process)
+        assert system_voice(2)[1] == "Step 3."              # and not said a second time
+    finally:
+        finish(voice)
+
+
+def test_the_latest_alarm_wins_when_it_was_also_the_one_before(system_voice):
+    voice = VoiceAlertSystem(system_voice="Alex")
+    try:
+        for cue in ("Alarm one.", "Alarm two.", "Alarm one."):
+            voice.speak(cue, priority=True)
+            if voice.spoken == 1:
+                system_voice(1)
+        assert system_voice(2)[1] == "Alarm one."
+    finally:
+        finish(voice)
+
+
+@pytest.mark.parametrize("text, said", [
+    ("Pause. Step 2 has not been confirmed. Step 2: Open the lid.", ["Pause.", "Step 2 has not been confirmed.", "Step 2: Open the lid."]),
+    ("Give sample No. 5 to Dr. Rao.", ["Give sample No. 5 to Dr. Rao."]),              # "No." on its own is not "number"
+    ("Take approx. 5 mL.", ["Take approx. 5 mL."]),
+    ("Fill the crème brûlée tray.", ["Fill the crème brûlée tray."]),
+    ("Add 5 µL at 37 °C to the 5 kΩ probe.", ["Add 5 µL at 37 °C to the 5 kΩ probe."]),
+    ("-", []), ("Pause. ...", ["Pause."]), ("🚀", []),                                    # nothing to pronounce
+    # The reader leaves other letters out in silence, and then the second one names another chemical.
+    ("Pause. Step 3: लाल डिब्बा उठाओ.", ["Pause.", "Please read the screen."]),
+    ("Pause. Add β-mercaptoethanol.", ["Pause.", "Please read the screen."]),
+    ("Pause. Открой box 2.", ["Pause.", "Please read the screen."]),
+    ("Pause. Add 5 ng/μL.", ["Pause.", "Please read the screen."])])
+def test_the_bundled_voice_says_whole_sentences_or_points_to_the_screen(text, said):
+    from third_party.dizione.normalize import Normalizer
+    assert list(voice_alert._sentences(text, Normalizer().rewrite)) == said
+
+
+def test_the_system_voice_takes_over_when_the_sound_output_hangs(bundled, system_voice):
+    voice = VoiceAlertSystem()
+    try:
+        voice.speak("Pause.")
+        bundled.sounds.get(timeout=30)                      # it "plays", and never comes to an end
+        assert system_voice(1)[1] == "Pause." and not bundled.active
+    finally:
+        finish(voice)
+
+
+def test_a_missing_system_voice_is_replaced_by_the_default(system_voice):
+    voice = VoiceAlertSystem(system_voice="Nobody")
+    try:
+        voice.speak("Step 1.")
+        assert system_voice(1)[1] == "Step 1."
+    finally:
+        finish(voice)
+
+
+def test_the_same_alarm_is_said_again_once_it_is_over(system_voice):
+    voice = VoiceAlertSystem(system_voice="Alex")
+    try:
+        voice.speak("Pause.", priority=True)
+        system_voice.end(system_voice(1)[0])
+        voice.speak("Pause.", priority=True)
+        assert system_voice(2)[1] == "Pause."
+    finally:
+        finish(voice)
+
+
+def test_a_machine_without_the_system_voice_uses_the_bundled_one(bundled):
+    voice = VoiceAlertSystem(system_voice="Samantha")
+    try:
+        voice.speak("Pause.")
+        assert len(bundled.sounds.get(timeout=30))
+    finally:
+        finish(voice)
+
+
+@pytest.mark.parametrize("written, read", [("Add 5 µL.", "microliters"), ("Use 10 mM salt.", "millimolar"), ("Wait 30 s.", "seconds"),
+                                           ("Set 100 mA.", "milliamps"), ("Add 5 mg/mL.", "milliliter")])
+def test_laboratory_units_are_read_in_full(written, read):
+    """Rows added to third_party/dizione/data/units.txt. A fresh copy of the reader says "five l" and "ten millimeters"."""
+    from third_party.dizione.normalize import tokens
+    assert read in [token.text for token in tokens(written) if hasattr(token, "text")]

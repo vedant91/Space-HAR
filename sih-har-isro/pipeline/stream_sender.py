@@ -7,7 +7,7 @@ H.264/MPEG-TS stream comes out over UDP to STREAM_HOST:STREAM_PORT.
 Chosen over a GStreamer cv2.VideoWriter pipeline because the pip
 opencv-python wheel isn't built with GStreamer support. Spawning an
 external encoder binary mirrors the pattern already used for offline
-TTS in voice_alert.py (piper/aplay subprocesses): if the binary isn't
+TTS in voice_alert.py (say/espeak subprocesses): if the binary isn't
 available, log a warning and disable the feature — never crash the
 capture loop.
 

@@ -248,14 +248,14 @@ def print_status() -> bool:
     import shutil
     from config.experiment_config import LSTM_PATH
     from gui.monitor import MESH
-    from pipeline import body3d, yolo_detector, yolo_pose
+    from pipeline import body3d, voice_alert, yolo_detector, yolo_pose
     from pipeline.pose_backend import describe as describe_pose_backend
 
     print("\nModels")
     ready = True
     for name, path in (("Step model", LSTM_PATH), ("Box finder", yolo_detector.DEFAULT_WEIGHTS),
                        ("Skeleton for the 3D body", yolo_pose.WEIGHTS),
-                       ("Depth for the 3D body", body3d.WEIGHTS), ("3D body", MESH)):
+                       ("Depth for the 3D body", body3d.WEIGHTS), ("3D body", MESH), ("Voice", voice_alert.MODEL)):
         problem = model_problem(Path(path))
         ready &= not problem
         print(f"  {'❌' if problem else '✅'}  {name:<26}{Path(path).name}{f'  {problem}' if problem else ''}")
