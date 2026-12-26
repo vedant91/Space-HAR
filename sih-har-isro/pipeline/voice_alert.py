@@ -272,8 +272,9 @@ class VoiceAlertSystem:
     def alert_camera_lost(self):
         self.speak("Attention. The camera has stopped. Steps are no longer checked.")
 
-    def alert_stopped(self):
-        self.speak("Attention. Monitoring has stopped. Steps are no longer checked.")
+    def alert_stopped(self, started: bool):
+        self.speak("Attention. Monitoring has stopped. Steps are no longer checked." if started else
+                   "Attention. Monitoring could not start. Steps are not being checked.")
 
     def alert_checked_again(self, step: dict):
         self.speak(f"Steps are being checked again. {self._cue(step)}")

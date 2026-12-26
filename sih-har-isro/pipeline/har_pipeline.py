@@ -1082,7 +1082,7 @@ class HARPipeline:
     def _say_stopped(self, error: BaseException):
         """Tell the crew that an error has ended the check. After Ctrl-C, Stop, a lost camera or the last step, they know."""
         if isinstance(error, Exception) and self._running and self.state_machine.current_step is not None:
-            self.voice.alert_stopped()
+            self.voice.alert_stopped(self._guidance_started)
 
     def _show_stopped(self, error: BaseException):
         """The same for the window, the page and the log. Before close(), which waits until the voice has finished."""
