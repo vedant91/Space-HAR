@@ -267,6 +267,9 @@ class VoiceAlertSystem:
     def alert_unchecked(self):
         self.speak("Attention. Steps are not being checked. Too few pictures arrive.")
 
+    def alert_camera_lost(self):
+        self.speak("Attention. The camera has stopped. Steps are no longer checked.")
+
     def alert_checked_again(self, step: dict):
         self.speak(f"Steps are being checked again. {self._cue(step)}")
 

@@ -27,11 +27,13 @@ The bar at the top answers one question: is the experiment going right?
 | **No crew in view** (amber) | The camera has seen nobody for three seconds |
 | **Hold** (red) | A step was left out. It says which one to go back to, and stays until that step is done |
 | **Not checking** (red) | Fewer than 4 pictures a second are analysed (8 with markers), or none for three seconds |
+| **Camera lost** (red) | The camera has stopped sending pictures, and the run has ended. Check the cable, then press **Use camera** |
 | **Complete** (green) | All steps are confirmed, with the number of holds that had to be corrected |
 
-While it says **Not checking**, no step is confirmed and no alarm raised. The voice and the log say so too,
-but when no picture arrives at all, only this page can. It goes on by itself at 5 pictures a second (10 with
-markers), and a step done in the meantime has to be shown again. Close other programs, or check the camera.
+While it says **Not checking** or **Camera lost**, no step is confirmed and no alarm raised. The voice and the
+log say so too, unless the analysis itself hangs: then only this page can. **Not checking** goes on by itself at
+5 pictures a second (10 with markers), and a step done in the meantime has to be shown again. Close other
+programs, or check the camera. After **Camera lost** the experiment starts again from the first step.
 
 Beside it: running time, recording, network stream, voice, and how many pictures a second were analysed
 over the last three seconds.
