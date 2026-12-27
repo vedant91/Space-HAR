@@ -18,7 +18,6 @@ Usage:
     python pipeline/har_pipeline.py --video path/to/video.mp4
 """
 
-import os
 import sys
 import cv2
 import time
@@ -1068,7 +1067,10 @@ class HARPipeline:
         if self._running and self._unchecked_since is None and self.state_machine.current_step is not None:
             self.rate = 0.0
             self._pause_checking(time.monotonic(), "the camera sends no pictures.")
-            self._show([], *self._last_pred)
+            if self.monitor is not None:
+                self._show([], *self._last_pred)
+            else:
+                self._push_gui_status()
 
     def _camera_lost(self):
         """The camera's pictures have ended. That is a loss unless somebody stopped the run or all steps are confirmed."""
@@ -1594,24 +1596,8 @@ class HARPipeline:
     def _loop(self):
         cap = cv2.VideoCapture(self.source)
         if not cap.isOpened():
-            # run() executes in a background daemon thread (main.py starts it
-            # via threading.Thread(target=pipeline.run, daemon=True), so the
-            # GUI event loop can own the main thread). An uncaught exception
-            # here kills only THIS thread - the main thread's Qt event loop
-            # has no idea the capture backend just died, so it keeps running
-            # forever with an empty window and no data. Confirmed real: this
-            # left a zombie python.exe process after every failed DroidCam
-            # connection attempt during live testing, and the zombie process
-            # itself then blocked the NEXT attempt from connecting at all
-            # ("DroidCam is Busy") - each failure compounded the next one.
-            # This is a fatal, unrecoverable startup condition; force the
-            # whole process to exit rather than leave that zombie behind.
-            # The web monitor runs us in the main thread and can offer another source.
-            if self.monitor is not None:
-                raise RuntimeError(f"The video {Path(self.source).name} could not be opened." if isinstance(self.source, str) else
-                                   "The camera could not be opened. Is it plugged in, free, and allowed for this program?")
-            logger.error("Cannot open video source: %s - exiting.", self.source)
-            os._exit(1)
+            raise RuntimeError(f"The video {Path(self.source).name} could not be opened." if isinstance(self.source, str) else
+                               "The camera could not be opened. Is it plugged in, free, and allowed for this program?")
 
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, FRAME_WIDTH)
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, FRAME_HEIGHT)
@@ -1632,29 +1618,21 @@ class HARPipeline:
         watched = self.gui_queue is not None or not self.headless
 
         self._start_guidance(Path(self.source).name if isinstance(self.source, str) else f"Camera {self.source}")
-        if self.monitor is not None:
-            self._playback = Playback(cap, self._file_fps, self._store, every=self.every_frame)
+        # Read beside the loop, or nobody would notice that a camera hangs. Only the page leaves out pictures of a video.
+        playback = self._playback = Playback(cap, self._file_fps, self._store, every=self.every_frame or self.monitor is None)
 
         while self._running:
-            if self._playback is not None:
-                if self._file_fps is None and self._playback.stalled(RATE_SPAN_S):
-                    self._camera_stalled()
-                    continue
-                taken = self._playback.read()      # already stored; frames may have been left out
-                ret = taken is not None
-                if ret:
-                    self.frame_idx, t_capture, frame = taken
-            else:
-                ret, frame = cap.read()
-                t_capture = time.monotonic()
-                if ret:
-                    frame = self._store(frame, t_capture)
-            if not ret:
+            if self._file_fps is None and playback.stalled(RATE_SPAN_S):
+                self._camera_stalled()
+                continue
+            taken = playback.read()                # already stored; frames may have been left out
+            if taken is None:
                 if self._file_fps is None:
                     self._camera_lost()
                 logger.info("Video source exhausted.")
                 break
 
+            self.frame_idx, t_capture, frame = taken
             self.frame_idx += 1
             t_start = time.time()
 
@@ -1715,9 +1693,8 @@ class HARPipeline:
                     break
 
         # Cleanup
-        playback = self._playback
         self.close()
-        if playback is None or not playback.reading:       # releasing it under a read that hangs crashes the program
+        if not playback.reading:                           # releasing it under a read that hangs crashes the program
             cap.release()
         if not self.headless and self.gui_queue is None:
             cv2.destroyAllWindows()

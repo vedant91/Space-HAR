@@ -27,7 +27,7 @@ def make(tmp_path, monkeypatch, tiny_lstm_ckpt):
     monkeypatch.setattr(har_pipeline, "LOCAL_RECORDING_DIR", str(tmp_path / "recordings"))
 
     def make(then, **options):
-        seen, live = [], har_pipeline.HARPipeline(source=str(tmp_path / "camera.mp4"), every_frame=True, **options,
+        seen, live = [], har_pipeline.HARPipeline(source=str(tmp_path / "camera.mp4"), **{"every_frame": True, **options},
                                                   lstm_path=str(tiny_lstm_ckpt("model.pt", feature_layout="pose132+obj11")))
 
         def perceive(frame, timings=None):
@@ -125,6 +125,13 @@ def test_an_expected_end_is_not_announced_as_a_fault(then, make):
     assert live.voice.history[0].startswith("Experiment started.") and FAULT not in live.voice.history
 
 
+def test_without_the_page_no_picture_of_a_film_is_left_out(make):
+    """Eight pictures last as long as the one that takes long here. The page would leave them out to keep the film's speed."""
+    live = make(lambda live: time.sleep(.3), headless=True, every_frame=False)
+    live.run()
+    assert len(live._times) == live.frame_idx == 12
+
+
 def test_recording_stream_and_voice_change_while_it_runs(tmp_path, monkeypatch, tiny_lstm_ckpt):
     streams, spoken = [], threading.Event()
 
@@ -192,6 +199,22 @@ def test_the_window_no_longer_looks_alive_after_the_loop_stopped(last, why, monk
     assert "active" not in window.footer_label.text()
     window.confirm.click()
     assert confirmed == []                    # nobody would act on it
+    window.close()
+    app.processEvents()
+
+
+def test_the_window_says_so_while_steps_are_not_checked(monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    widgets = pytest.importorskip("PyQt6.QtWidgets")
+    from gui.qt_dashboard import Dashboard
+    app = widgets.QApplication.instance() or widgets.QApplication([])     # must outlive the window
+    events, step, warned = queue.Queue(), {"id": 1, "name": "Open the case"}, []
+    window = Dashboard(events, steps=[step])
+    for checking in (True, False, True):
+        events.put(("status", {"current_step": step, "checking": checking}))
+        window._drain_queue()
+        warned.append("NOT BEING CHECKED" in window.alert_label.text() and not window.alert_label.isHidden())
+    assert warned == [False, True, False]
     window.close()
     app.processEvents()
 

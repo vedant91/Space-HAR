@@ -605,6 +605,8 @@ def test_a_live_camera_never_waits_for_the_body(monitor, monkeypatch):
         isOpened, set, release = lambda self: True, lambda self, *a: True, lambda self: None
 
         def read(self):
+            while len(p._times) < 6 - len(shots):          # slower than the analysis: the next picture comes after the last one is done
+                time.sleep(.01)
             if shots:
                 return True, shots.pop()
             ended_early.append(search_may_end.is_set())

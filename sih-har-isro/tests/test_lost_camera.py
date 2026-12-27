@@ -1,5 +1,6 @@
 """A live camera that stops sending pictures is told by the voice, in the log and on the page. A video that ends is not."""
 import json
+import queue
 import threading
 import time
 
@@ -16,6 +17,7 @@ from pipeline.voice_alert import VoiceAlertSystem
 LOST = "Attention. The camera has stopped. Steps are no longer checked."
 PAUSED = "Attention. Steps are not being checked. Too few pictures arrive."
 PICTURE = np.zeros((180, 320, 3), np.uint8)
+EVERYWHERE = pytest.mark.parametrize("display", ["web", "qt", "headless"])       # without the page the voice is all the crew has
 
 
 class Camera:
@@ -49,10 +51,10 @@ def make(monkeypatch, tiny_lstm_ckpt):
     """A run that finds nobody in its pictures."""
     made = []
 
-    def make(camera, source=0, voice=False, monitor=None):
+    def make(camera, source=0, voice=False, **display):
         monkeypatch.setattr(har_pipeline.cv2, "VideoCapture", lambda _: camera)
-        made.append(HARPipeline(source=source, monitor=monitor, headless=True, enable_voice=voice, enable_recording=False,
-                                lstm_path=str(tiny_lstm_ckpt("camera.pt"))))
+        made.append(HARPipeline(source=source, enable_voice=voice, enable_recording=False,
+                                lstm_path=str(tiny_lstm_ckpt("camera.pt")), **{"headless": True, **display}))
         monkeypatch.setattr(made[-1], "_perceive", lambda frame, timings=None: ([], np.zeros(132, np.float32)))
         return made[-1]
     yield make
@@ -75,6 +77,10 @@ def page(tmp_path, monkeypatch):
     page.begin("Sorting", [], None)
     yield page
     page.close()
+
+
+def shown_on(display, page):
+    return {"web": dict(monitor=page), "qt": dict(gui_queue=queue.Queue(), headless=False), "headless": {}}[display]
 
 
 def log_of(live):
@@ -121,14 +127,19 @@ def test_a_lost_camera_stays_the_last_word_when_something_fails_after_it(make, p
     assert live.voice.history[-1] == LOST
 
 
-def test_a_run_that_could_not_even_start_is_not_told_as_one_that_stopped(make, page):
+@EVERYWHERE
+def test_a_run_that_could_not_even_start_is_not_told_as_one_that_stopped(make, page, display):
     camera = Camera()
     camera.isOpened = lambda: False
-    live = make(camera, monitor=page)
+    live = make(camera, **shown_on(display, page))
     with pytest.raises(RuntimeError, match="could not be opened"):
         live.run()
     assert live.voice.history == ["Attention. Monitoring could not start. Steps are not being checked."]
-    assert page.sent[-1]["phase"] == "error"
+    assert "could not be opened" in log_of(live)[-1]["message"]
+    if display == "web":
+        assert page.sent[-1]["phase"] == "error"
+    if display == "qt":                                      # or the window would stay open and look alive
+        assert live.gui_queue.queue[-1][0] == "stopped" and "could not be opened" in live.gui_queue.queue[-1][1]
 
 
 def confirm_all_steps(live):
@@ -166,12 +177,18 @@ def test_a_camera_that_hangs_is_told_once_and_goes_on_by_itself(make, page, monk
     assert during["t"] == before["t"]                        # no picture was analysed: the page counts the seconds since
 
 
-def test_a_camera_that_never_sends_a_picture_is_told_too(make, page, monkeypatch):
+@EVERYWHERE
+def test_a_camera_that_never_sends_a_picture_is_told_too(make, page, monkeypatch, display):
     monkeypatch.setattr(har_pipeline, "RATE_SPAN_S", .1)
-    live = make(Camera(0, then=lambda: (threading.Event().wait(1), None)), monitor=page)
+    live = make(Camera(0, then=lambda: (threading.Event().wait(1), None)), **shown_on(display, page))
     live.run()
     assert live.voice.history[1:] == [PAUSED, LOST]
-    assert [s["phase"] for s in page.sent if s["events"]] == ["live", "ended"]
+    paused, lost = [e["message"] for e in log_of(live) if e["event"] == "alert"]
+    assert "the camera sends no pictures" in paused and "camera has stopped" in lost
+    if display == "web":
+        assert [s["phase"] for s in page.sent if s["events"]] == ["live", "ended"]
+    if display == "qt":
+        assert [status["checking"] for kind, status in live.gui_queue.queue if kind == "status"] == [False]
 
 
 def test_a_run_can_be_stopped_while_its_camera_hangs(make, page, monkeypatch):
