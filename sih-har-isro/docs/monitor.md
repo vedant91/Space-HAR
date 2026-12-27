@@ -62,6 +62,8 @@ The voice says the same:
 | "Step 6 is too early. Examine the red box." | The crew still goes on without it |
 | "Step 2 is already confirmed. Examine the red box." | A finished step is done again |
 | "Step 4 is still not confirmed. Examine the red box." | There was nothing new to say for 10 seconds (see Settings) |
+| "Attention. Steps are not being checked. Too few pictures arrive." | The camera hangs, or the computer is too slow: see **Not checking** above |
+| "Attention. The camera has stopped. Steps are no longer checked." | See **Camera lost** above |
 | "Attention. Monitoring has stopped. Steps are no longer checked." | The program itself has failed: see **Fault** above |
 | "Attention. Monitoring could not start. Steps are not being checked." | The camera or the video cannot be opened |
 

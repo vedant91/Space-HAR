@@ -117,7 +117,7 @@ A project JSON file defines the order of the procedure, the activity classifier 
 .venv/bin/python main.py --project projects/my-project.json --camera 0 --headless
 ```
 
-The GUI uses the same procedure when you omit `--headless`. Use `--video recording.mp4` to run the project on a saved recording. `--voice` and `--no-voice` override the project's voice setting for a run.
+Without the page, the voice warns the crew just the same when the camera hangs, is lost or cannot be opened: [what it says](monitor.md#monitor). The GUI uses the same procedure when you omit `--headless`. Use `--video recording.mp4` to run the project on a saved recording. `--voice` and `--no-voice` override the project's voice setting for a run.
 
 ## Train for new actions
 

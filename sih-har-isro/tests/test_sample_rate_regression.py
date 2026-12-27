@@ -9,6 +9,8 @@ the test is about the DECIMATION AND WARM-UP ARITHMETIC, not perception
 quality -- that is pinned separately by test_sequence_parity.py with real
 MediaPipe.
 """
+import threading
+
 import numpy as np
 import pytest
 
@@ -47,10 +49,12 @@ def _stub_pipeline(monkeypatch, tiny_lstm_ckpt) -> HARPipeline:
 
 class _FakeCapture:
     """Enough of cv2.VideoCapture's interface for run() to drive frames
-    through without a camera or a video file."""
+    through without a camera or a video file. Like a camera that is slower
+    than the analysis: each frame comes after the last one was `analysed`."""
     def __init__(self, frames):
         self._frames = list(frames)
         self._i = 0
+        self.analysed = threading.Semaphore(1)
 
     def isOpened(self):
         return True
@@ -62,6 +66,7 @@ class _FakeCapture:
         return -1.0   # not a str source in these tests, so unused
 
     def read(self):
+        self.analysed.acquire(timeout=10)
         if self._i >= len(self._frames):
             return False, None
         f = self._frames[self._i]
@@ -118,6 +123,7 @@ def test_run_warms_up_at_same_frame_count_as_process_frame(monkeypatch, tiny_lst
             n = orig_ingest(features, t, label)
             if p.skeleton_buffer.full and full_at["frame"] is None:
                 full_at["frame"] = p.frame_idx
+            fake_cap.analysed.release()
             return n
 
         monkeypatch.setattr(p, "_ingest", spying_ingest)

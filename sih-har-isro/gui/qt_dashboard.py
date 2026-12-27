@@ -219,7 +219,9 @@ class Dashboard(QMainWindow):
         self.elapsed_label.setText(f"Elapsed: {summary.get('elapsed_sec', 0.0):.1f}s")
 
         recovery = summary.get("recovery") or {}
-        if recovery.get("active"):
+        if not summary.get("checking", True):
+            self._show_alert("⚠ STEPS ARE NOT BEING CHECKED. Too few pictures arrive.", "#a83232", sticky=True)
+        elif recovery.get("active"):
             self._show_alert(
                 f"⚠ HOLD — expected step {self._number_of(recovery['expected_step_id'])}, "
                 f"observed step {self._number_of(recovery['observed_step_id'])}", "#a83232", sticky=True)
