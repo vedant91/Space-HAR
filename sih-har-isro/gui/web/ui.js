@@ -11,6 +11,10 @@ export function node(tag, inside = "", props = {}) {
   return element;
 }
 
+/** A row of an event log. more: what the program answered. */
+export const happened = (clock, text, colour, more) =>
+  node("li", [node("time", minutes(clock)), node("span", text), ...more ? [node("small", more)] : []], { className: colour });
+
 /** Rebuild a list only when its rows have changed. */
 export function list(element, rows, make) {
   const key = JSON.stringify(rows);

@@ -69,6 +69,46 @@ The voice says the same:
 
 It finishes its sentences. Only an alarm may stop a long one: [the rules](project-setup.md#choose-the-voice).
 
+## Talk to it
+
+The crew can ask the program something with both hands busy and from across the room. This is optional and needs
+160 MB once:
+
+```sh
+pip install moonshine-voice==0.1.6
+python tools/fetch_speech_model.py
+```
+
+It runs on a Mac with an Apple chip and macOS 15, on Linux and on Windows. Press **Turn on microphone**, or start with
+`--listen`, which also works with `--headless` and `--gui qt`. The microphone is off after every start until then. A
+Mac asks once whether the terminal may use it.
+
+A sentence for the program begins with "Monitor":
+
+| Say | It answers with |
+|---|---|
+| "Monitor, help." | The step that is due and its help text |
+| "Monitor, what is next?" | That step and the one after it |
+| "Monitor, what is wrong?" | The step that was left out |
+| "Monitor, how far are we?" | How many steps are confirmed, and the time |
+| "Monitor, step 5 is done." | The step is confirmed, but only one that the camera cannot check |
+
+It understands other words for the same, such as "Monitor, did I miss a step?". After "Monitor" alone it waits eight
+seconds for the question. The answers come from the experiment and from the state of the run, so nothing is made up.
+Nobody can stop a run or skip a step by voice.
+
+- **It does not listen while it speaks**, or it would hear itself. Wait for the end of its sentence. If it begins just
+  when you do, say yours again.
+- **Nothing is stored or sent.** The sound is turned into words on this machine. A question and its answer are shown on
+  the page and kept in the log of the run. What the crew says to each other is forgotten at once.
+- **English only.** Say it as one sentence, without a pause after "Monitor".
+- **Use a headset or a microphone close to the crew.** With computer voices, half of them Indian English, it understood
+  95 of 100 questions spoken close to the microphone, 87 from across a room, and 73 when a loud fan ran there. It has
+  not been measured with real voices yet, so try yours before you rely on it.
+
+When the microphone fails during a run, the voice, the page and the log say so, and it is tried again every three seconds.
+After plugging in another microphone, turn it off and on again.
+
 Closing the page does not stop the monitoring or the recording. **Stop** does, and so does Ctrl-C in the
 terminal.
 
@@ -82,9 +122,23 @@ camera, for actions the shipped model knows, or the crew. Experiments are files 
 another name makes a copy. Projects with their own trained model are listed and can be started, but are
 made with the tools for them.
 
+**Speak the steps** fills in the form by voice; the microphone is on until you save or press **Stop listening**. Every
+sentence becomes a step, unless it is one of these:
+
+| Say | It does |
+|---|---|
+| "The name is fluid sample." | Names the experiment |
+| "Help for step 2, turn it slowly." | What the crew hears when it asks for help |
+| "Change step 2 to close the lid." | Another text for a step |
+| "Remove step 3." | Takes a step out |
+| "That was wrong." | Takes the last change back |
+| "That is all." or "Save." | Saves the experiment and stops listening |
+
+The program repeats what it understood, so a mistake is heard at once. Speaking an experiment stops the one that runs.
+
 ## Past runs
 
-Every run of the monitor with its outcome, its steps, its holds and its length. The log can be downloaded as
+Every run of the monitor with its outcome, its steps, its holds, what the crew asked and its length. The log can be downloaded as
 text or as JSON lines, the recording as MP4. The files are in `logs/` and `recordings/`. A run that ends
 before its last step is marked as not completed.
 
@@ -129,5 +183,8 @@ that each picture meets its own body, and moves the body smoothly between two se
 | `gui/web/scene.js` | The 3D view, on the graphics card |
 | `gui/web/timeline.js` | The timeline |
 | `gui/web/setup.js` | The pages Experiments, Past runs and Settings |
+| `gui/dictation.py` | An experiment that somebody speaks: what each sentence does to it |
+| `pipeline/voice_input.py` | The microphone and the speech recognition, in a process of their own |
+| `pipeline/voice_questions.py` | Which sentences are for the program, what they mean, and the answers |
 | `pipeline/playback.py` | Plays the source at its own speed beside the analysis |
 | `models/body_mesh_fine.npz` | A finer version of the body mesh, for the graphics card. `tools/build_body_mesh.py` makes both |

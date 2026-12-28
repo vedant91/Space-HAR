@@ -296,7 +296,7 @@ def test_a_sentence_is_finished_and_then_comes_the_newest_message(system_voice):
 
 def test_only_the_alarm_that_opens_a_hold_may_stop_a_sentence(monkeypatch):
     voice, may = VoiceAlertSystem(enabled=False), []
-    monkeypatch.setattr(voice, "speak", lambda text, priority=False: may.append(name) if priority else None)
+    monkeypatch.setattr(voice, "speak", lambda text, priority=False, after=False: may.append(name) if priority else None)
     for name in [n for n in dir(voice) if n.startswith("alert_")]:
         alert = getattr(voice, name)
         alert(*[EXPERIMENT_STEPS[0]] * len(inspect.signature(alert).parameters))
@@ -493,3 +493,145 @@ def test_laboratory_units_are_read_in_full(written, read):
     """Rows added to third_party/dizione/data/units.txt. A fresh copy of the reader says "five l" and "ten millimeters"."""
     from third_party.dizione.normalize import tokens
     assert read in [token.text for token in tokens(written) if hasattr(token, "text")]
+
+
+# ── together with a microphone ───────────────────────────────────────────
+
+class Ears:
+    """Stands in for pipeline/voice_input.py. `log` tells what was said and when nobody listened."""
+
+    def __init__(self):
+        self.state, self.log = {"speaking": False, "device": None}, []
+
+    def deaf(self, on):
+        if self.log[-1:] != (word := ["deaf" if on else "hears"]):
+            self.log += word
+
+
+@pytest.fixture
+def talk(monkeypatch):
+    """A voice without a sound, beside a microphone. A sentence with "wait" in it takes until `go_on`."""
+    ears, go_on = Ears(), threading.Event()
+
+    def say(sentence):
+        if "fail" in sentence:
+            raise RuntimeError("no loudspeaker")
+        ears.log.append(sentence)
+        if "wait" in sentence:
+            assert go_on.wait(5)
+    monkeypatch.setattr(VoiceAlertSystem, "_backends", lambda self: iter([("no sound", say)]))
+    voice = VoiceAlertSystem()
+    voice.listener, voice.go_on = ears, go_on
+    yield voice
+    go_on.set()
+    finish(voice)
+
+
+def logged(ears, *wanted):
+    until = time.monotonic() + 5
+    while ears.log[-len(wanted):] != list(wanted):
+        assert time.monotonic() < until, ears.log
+        time.sleep(.01)
+    return True
+
+
+def test_the_microphone_is_deaf_from_the_first_to_the_last_word_of_the_program(talk):
+    talk.speak("Step 1 confirmed. Please wait. Open the main box.")
+    assert logged(talk.listener, "deaf", "Step 1 confirmed.", "Please wait.")
+    talk.speak("Step 2 confirmed.")
+    talk.go_on.set()
+    assert logged(talk.listener, "Please wait.", "deaf", "Step 2 confirmed.", "hears")
+
+
+def test_an_answer_waits_until_all_else_is_said_and_gives_way_to_what_is_newer(talk):
+    talk.listener.state = {"speaking": True, "device": "Headset"}                                    # "Monitor, what is next?"
+    talk.speak("Steps are not being checked.")
+    talk.speak("Now step 2.", after=True)
+    talk.listener.state = {"speaking": False, "device": "Headset"}
+    assert logged(talk.listener, "deaf", "Steps are not being checked.", "deaf", "Now step 2.", "hears")
+    talk.speak("Stop. Please wait. Open the main box.", priority=True)
+    assert logged(talk.listener, "Stop.", "Please wait.")
+    talk.speak("Now step 2.", after=True)
+    talk.go_on.set()
+    assert logged(talk.listener, "Please wait.", "Open the main box.", "deaf", "Now step 2.", "hears")
+    talk.go_on.clear()
+    talk.speak("Please wait.")
+    assert logged(talk.listener, "Please wait.")
+    talk.speak("Now step 2.", after=True)
+    talk.speak("Step 2 confirmed.")
+    talk.go_on.set()
+    assert logged(talk.listener, "Please wait.", "deaf", "Step 2 confirmed.", "hears")
+
+
+def test_an_answer_that_waits_is_dropped_at_the_end_and_with_the_voice(talk):
+    for end in VoiceAlertSystem.discard_pending, lambda voice: voice.switch(False), VoiceAlertSystem.close:
+        talk.go_on.clear()
+        talk.switch(True)
+        talk.speak("Please wait.")
+        assert logged(talk.listener, "deaf", "Please wait.")
+        talk.speak("Now step 2.", after=True)
+        threading.Timer(.1, talk.go_on.set).start()
+        end(talk)
+        assert logged(talk.listener, "Please wait.", "hears")
+
+
+def test_a_message_lets_the_crew_finish_also_when_the_voice_is_not_ready_yet(monkeypatch):
+    ears, ready, said = Ears(), threading.Event(), []
+
+    def slow(self):
+        ready.wait(5)
+        yield "no sound", said.append
+    monkeypatch.setattr(VoiceAlertSystem, "_backends", slow)
+    voice = VoiceAlertSystem()
+    voice.listener, ears.state = ears, {"speaking": True, "device": "Headset"}
+    voice.speak("What is the name of the experiment?")
+    ready.set()
+    time.sleep(.3)
+    assert not said and "deaf" not in ears.log
+    ears.state = {"speaking": False, "device": "Headset"}
+    assert logged(ears, "deaf", "hears") and said == ["What is the name of the experiment?"]
+    finish(voice)
+
+
+def test_a_message_lets_the_crew_finish_and_an_alarm_does_not(talk, monkeypatch):
+    talk.listener.state = {"speaking": True, "device": "Headset"}
+    talk.speak("Step 1 confirmed.")
+    time.sleep(.3)
+    assert "Step 1 confirmed." not in talk.listener.log
+    talk.speak("Stop.", priority=True)
+    assert logged(talk.listener, "deaf", "Stop.", "hears")      # in place of the message that waited
+    talk.speak("Step 2 confirmed.")
+    time.sleep(.3)
+    assert talk.listener.log[-1] == "hears"
+    talk.listener.state = {"speaking": False}
+    assert logged(talk.listener, "deaf", "Step 2 confirmed.", "hears")
+    monkeypatch.setattr(voice_alert, "LET_FINISH_S", .4)
+    talk.listener.state = {"speaking": True}                    # a fan, or somebody who does not stop
+    talk.speak("Step 3 confirmed.")
+    assert logged(talk.listener, "deaf", "Step 3 confirmed.", "hears")
+    talk.speak("Step 4 confirmed.")
+    talk.discard_pending()
+    time.sleep(.6)
+    assert talk.listener.log[-2:] == ["Step 3 confirmed.", "hears"]
+
+
+def test_the_crew_hears_how_to_confirm_a_step_by_voice_while_somebody_listens(talk):
+    step = {"id": 7, "number": 2, "name": "Verify the seal", "manual": True, "voice_cue": "Step 2. Verify the seal. Confirm manually when done."}
+    page, voice = [" Confirm manually when done."] * 2, [" When it is done, say: Monitor, step 2 is done.", ""]    # short, for the crew is not heard meanwhile
+    for on, device, problem, (end, reminder) in ((False, None, None, page), (True, "Headset", None, voice), (True, None, "It was unplugged.", page),
+                                                 (True, None, None, voice)):                      # it is starting: this may be the first message
+        talk.listener.state = {"on": on, "speaking": False, "device": device, "problem": problem}
+        talk.alert_repeat(step)
+        assert talk.history[-1] == f"Step 2: Verify the seal.{end}"
+        talk.alert_waiting(step)
+        assert talk.history[-1] == f"Step 2 is still not confirmed. Verify the seal.{reminder}"
+
+
+@pytest.mark.parametrize("end", [lambda voice: voice.switch(False), VoiceAlertSystem.discard_pending, lambda voice: None])
+def test_the_microphone_hears_again_when_the_voice_was_stopped_or_has_failed(talk, end):
+    talk.speak("Please wait. This will fail.")
+    assert logged(talk.listener, "deaf", "Please wait.")
+    end(talk)
+    talk.go_on.set()
+    assert logged(talk.listener, "Please wait.", "hears")
+    assert talk.saying is None                              # or reminders would wait for its end for ever

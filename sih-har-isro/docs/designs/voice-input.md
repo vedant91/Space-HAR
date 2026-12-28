@@ -44,11 +44,36 @@ procedure reader controlled by voice on the station (Clarissa) for the same reas
 
 - The microphone is read and understood in a **process of its own**. The voice restarts the sound system before each
   sentence, so that it follows a headset plugged in since; that would cut off a microphone in the same process. And
-  whatever goes wrong there cannot end the monitoring.
+  whatever goes wrong there cannot end the monitoring: the process ends, and the program starts another one.
+- Moonshine is optional. Without it everything else works as before, because there is no version for older Macs.
 - What the crew says to each other is forgotten at once. Only a sentence for the program is shown and logged.
 - While somebody speaks, a normal message of the voice waits a moment. An alarm does not.
+- An answer never takes the place of a warning. It is said after it, and dropped when there is newer news by then.
+- To "what is wrong?" and "we have a problem" the program says that no step was left out, never that nothing is wrong:
+  more it does not know.
+- With a working microphone a reminder is short, and its time counts from the last word of the program. Otherwise the
+  program would talk for eight of every ten seconds, and nobody could answer it.
 - A new experiment can be spoken only while no run is live: one microphone, one conversation.
-- The smaller model is used if it understands our own sentences as well as the larger one.
+- The larger model (142 MB), because the smaller one understands our sentences less well: see below.
+
+## Measured
+
+All with computer voices: six voices, three of them Indian English. No real person has been recorded.
+
+| 174 questions of a run | Understood, 142 MB model | 45 MB model |
+|---|---|---|
+| Close to the microphone | 95 % | 89 % |
+| Two to three metres away in a room | 87 % | 65 % |
+| The same with a loud fan | 73 % | 52 % |
+
+- 138 sentences of a new experiment were taken as they were meant in 91 % close to the microphone, but only 65 % from
+  across the room. Every step is repeated, so a mistake is noticed; still, speak an experiment close to the microphone.
+- Of 72 sentences that were not for the program it answered one.
+- "Monitor, step 5 is done" does as well as other ways to say it (82 % over all three places; the best of three others
+  had 84 %). Of 720 confirmations 3 were heard with another number, and only the step that is due can be confirmed.
+- It notices after 0.8 seconds that somebody speaks, and 0.4 seconds after the last word that the sentence is over.
+- It takes less than a tenth of one processor core (Apple M1 Pro) and 0.6 GB of memory, which did not grow in 20 minutes.
+- The program never took its own voice for the crew, although that was louder at the microphone.
 
 ## Not part of this
 

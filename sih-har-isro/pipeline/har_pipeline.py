@@ -57,7 +57,8 @@ from pipeline.features import (
 from pipeline.provenance import DETECTOR_KEYS, contract_mismatch, detector_contract
 from pipeline.state_machine import ExperimentStateMachine, StepRecord
 from pipeline.step_reader import StepReader
-from pipeline.voice_alert import VoiceAlertSystem
+from pipeline.voice_alert import LET_FINISH_S, VoiceAlertSystem
+from pipeline.voice_questions import Questions, answer
 from pipeline.logger import ExperimentLogger
 from pipeline.playback import Playback
 from pipeline.hsv_detector import HSVBoxDetector
@@ -423,7 +424,7 @@ class HARPipeline:
         self.rate = None                                  # readings a second, from their own times
         self._read_at, self._unchecked_since = deque(), None                 # see _enough_readings()
         self._reminder_interval = project.reminder_seconds if project else VOICE_REMINDER_INTERVAL_SEC
-        self._guidance_started = False
+        self._guidance_started, self._began = False, None    # _began: when, by the clock on the wall
         self._guidance_time = None
         self._guidance_cue = 0
         self._announced_hold_step = None
@@ -511,6 +512,8 @@ class HARPipeline:
         self.cnn_session    = None  # ONNX Runtime session for CNN
         self._load_models()
         self.voice = VoiceAlertSystem(enabled=voice_on, system_voice=project.system_voice if project else None)
+        # What the crew says: voice.listener is the microphone, if there is one, and hear() gets the sentences.
+        self._questions, self._unheard = Questions(), False
 
         # ── Threaded inference ─────────────────────────────────
         threaded_flag = USE_THREADED_INFERENCE if use_threaded is None else use_threaded
@@ -879,9 +882,38 @@ class HARPipeline:
         if step is not None:
             self.voice.alert_repeat(step)
 
+    def hear(self, sentence: str):
+        """Something was said near the microphone; another thread tells it. Only what is meant for the program is
+        answered, shown and logged."""
+        words = self._questions.addressed(sentence)
+        if words is None:
+            return
+        since = 0 if self._began is None else time.monotonic() - self._began
+        text, confirmed = answer(words, self.state_machine, checking=self._unchecked_since is None, seconds=since)
+        if confirmed is not None:
+            self.manual_requests.put(confirmed)            # as from the page. The voice says so when it is done
+        if text:
+            self.voice.speak(text, after=True)
+        if self._guidance_started:                         # the log of a run begins with its start
+            self.exp_logger.log_heard(words, text)
+        self._publish("heard", {"words": words, "answer": text})
+        if self.monitor is not None:
+            self.monitor.show()
+
+    def _mind_microphone(self):
+        """Whoever asks and gets no answer must know why, and when it works again."""
+        ears = self.voice.ears
+        if self._unheard == bool(ears["problem"]) or self.state_machine.current_step is None:
+            return
+        self._unheard = not self._unheard
+        if self._unheard:
+            self.exp_logger.log_alert(ears["problem"])
+        if ears["on"]:                                     # else somebody has switched it off
+            self.voice.alert_microphone(works=not self._unheard)
+
     def _start_guidance(self, source=None):
         if not self._guidance_started:
-            self._guidance_started = True
+            self._guidance_started, self._began = True, time.monotonic()
             self.voice.alert_experiment_start(self.state_machine.current_step,
                                               self.project.name if self.project else None)
             self.exp_logger.log_experiment_start(source)
@@ -891,11 +923,12 @@ class HARPipeline:
         step = self.state_machine.current_step
         if not self._guidance_started or step is None or not self._reminder_interval or self._unchecked_since is not None:
             return
-        if (self._guidance_time is None or t < self._guidance_time
-                or self._guidance_cue != self.voice.spoken):
+        ears = self.voice.ears
+        if (self._guidance_time is None or t < self._guidance_time or self._guidance_cue != self.voice.spoken
+                or (self.voice.saying and ears["device"])):                      # nobody hears the crew meanwhile
             self._guidance_time = t
             self._guidance_cue = self.voice.spoken
-        elif t - self._guidance_time >= self._reminder_interval:
+        elif t - self._guidance_time >= self._reminder_interval + (LET_FINISH_S if ears["speaking"] else 0):           # not before an answer
             self.voice.alert_waiting(step)
             self._guidance_time = t
             self._guidance_cue = self.voice.spoken
@@ -1108,6 +1141,7 @@ class HARPipeline:
         Returns the number of samples emitted."""
         self._viz_t = float(t)
         checking = self._enough_readings(t)
+        self._mind_microphone()
         if getattr(self, "carry", None):
             while not self.manual_requests.empty():
                 self.state_machine.confirm_manual(self.manual_requests.get_nowait())
@@ -1468,7 +1502,7 @@ class HARPipeline:
         self._last_joints3d = None
         self._voice_seen, self._voice_line = self.voice.spoken, None
         self.voice.discard_pending()
-        self._guidance_started = False
+        self._guidance_started, self._began = False, None    # _began: when, by the clock on the wall
         self._guidance_time = None
         self._guidance_cue = self.voice.spoken
         self._announced_hold_step = None

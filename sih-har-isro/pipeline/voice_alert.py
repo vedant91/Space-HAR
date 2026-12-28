@@ -13,10 +13,12 @@ import time
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from config.experiment_config import VOICE_NUMBER
+from pipeline.voice_input import OFF
 
 logger = logging.getLogger(__name__)
 MODEL = Path(__file__).resolve().parents[1] / "models" / "voice" / "model.onnx"
 RATE = 24000                                  # samples per second of the bundled voice
+LET_FINISH_S = 5                              # that long a message waits for somebody who is speaking
 SENTENCE_END = re.compile(r"(?<=\w{4}[.!?])\s+(?![a-z\d])")               # not after "No." or "Dr."
 
 
@@ -64,7 +66,10 @@ class VoiceAlertSystem:
     def __init__(self, enabled: bool = True, system_voice: str | None = None):
         self.enabled = enabled
         self.system_voice = system_voice
+        self.listener = None                  # The microphone (voice_input.Listener), deaf while the voice speaks.
         self._next: str | None = None         # The cue that waits.
+        self._urgent = False                  # Whether that is an alarm.
+        self._after: str | None = None        # The answer that waits for all else to be said.
         self.saying: str | None = None       # The cue being spoken. None stops it.
         self._over = math.inf                 # When the sentence being spoken ends, as far as that is known.
         self._condition = threading.Condition()
@@ -174,27 +179,45 @@ class VoiceAlertSystem:
         finally:
             stop()
 
-    def speak(self, text: str, priority: bool = False):
+    def speak(self, text: str, priority: bool = False, after: bool = False):
         """Record a cue and say it when the sentence being said is over, in place of a cue that still waits and of the
-        rest of the one before. A priority cue stops a sentence that takes longer than another second."""
+        rest of the one before. A priority cue stops a sentence that takes longer than another second. An answer, which
+        is no news about the run, comes `after` all that, unless there is a newer cue by then."""
         with self._condition:
             if self._closed:
                 return
             self.history.append(text)
             del self.history[:-100]
             self.spoken += 1
-            if text == self.saying:                             # a reminder does not start again what is being said
-                self._next = None
+            if after and self.enabled:
+                self._after = text
+            elif text == self.saying:                           # a reminder does not start again what is being said
+                self._next = self._after = None
             elif self.enabled:
                 if priority and self._over - time.monotonic() > 1:
                     self.saying = None
-                self._next = text
-                self._condition.notify()
+                self._next, self._urgent, self._after = text, priority, None
+            self._condition.notify()
         logger.info("Voice cue: %s", text)
 
     def _silence(self):
-        """Stop the cue being said and forget the one that waits. The caller holds the lock."""
-        self.saying = self._next = None
+        """Stop the cue being said and forget those that wait. The caller holds the lock."""
+        self.saying = self._next = self._after = None
+
+    @property
+    def ears(self) -> dict:
+        """The state of the microphone."""
+        return OFF if self.listener is None else self.listener.state
+
+    def _deafen(self, on: bool):
+        if self.listener is not None:
+            self.listener.deaf(on)
+
+    def _let_crew_finish(self):
+        """A message waits while somebody speaks, an alarm does not. The caller holds the lock."""
+        late = time.monotonic() + LET_FINISH_S
+        while self.ears["speaking"] and self._next and not self._urgent and not self._closed and time.monotonic() < late:
+            self._condition.wait(.05)
 
     def _speaker_loop(self):
         sentences = []                        # what is left to say of the cue
@@ -205,9 +228,17 @@ class VoiceAlertSystem:
                     with self._condition:
                         if self._next or self.saying is None or not sentences:
                             self.saying = None
-                            self._condition.wait_for(lambda: self._closed or self._next)
-                            if not self._next:
-                                return
+                            while True:
+                                if not self._next:
+                                    self._next, self._urgent, self._after = self._after, False, None
+                                self._let_crew_finish()             # and the message may be withdrawn meanwhile
+                                if self._next:
+                                    break
+                                self._deafen(False)
+                                self._condition.wait_for(lambda: self._closed or self._next or self._after)
+                                if self._closed and not self._next:
+                                    return
+                            self._deafen(True)
                             self.saying, self._next = self._next, None
                             sentences = SENTENCE_END.split(self.saying.strip())
                         self._over = math.inf
@@ -215,6 +246,8 @@ class VoiceAlertSystem:
                     del sentences[0]
             except Exception as exc:
                 logger.warning("Voice playback via %s failed: %s", name, exc)
+        self.saying = None
+        self._deafen(False)
         logger.error("Offline speech is unavailable. Guidance is still recorded in the log.")
 
     def discard_pending(self):
@@ -225,7 +258,7 @@ class VoiceAlertSystem:
     def close(self, timeout: float = 15):
         """Finish the sentence being said and say the cue that waits. `timeout`: seconds to wait for the latter."""
         with self._condition:
-            self._closed = True
+            self._closed, self._after = True, None              # nobody waits for an answer now
             self._condition.notify()
         if self._thread is not None:
             self._thread.join(timeout + len(self.saying or "") / 10)         # no voice reads as slowly as that
@@ -240,31 +273,39 @@ class VoiceAlertSystem:
         """The instruction, without a leading "Step 3:"."""
         return re.sub(r"(?i)^step \d+[:.]\s*", "", step.get("voice_cue") or "") or f"{step['name']}."
 
+    def _task(self, step: dict, again=False) -> str:
+        """The instruction, and to a crew that somebody listens to, the words that confirm it. Not `again` in every
+        reminder: the crew is not heard while the program speaks."""
+        cue, ears = self._cue(step), self.ears
+        if step.get("manual") and ears["on"] and not ears["problem"]:                # also while it starts
+            cue = cue.replace("Confirm manually when done.", "" if again else f"When it is done, say: Monitor, step {self._number(step)} is done.")
+        return cue.strip()
+
     @staticmethod
     def _number(step: dict) -> int:
         return step.get("number", step["id"])
 
     def alert_experiment_start(self, first_step: dict, project_name: str | None = None):
         begin = f"Starting {project_name}" if project_name else "Experiment started"
-        self.speak(f"{begin}. {self._cue(first_step)}")
+        self.speak(f"{begin}. {self._task(first_step)}")
 
     def alert_repeat(self, step: dict):
-        self.speak(f"Step {self._number(step)}: {self._cue(step)}")
+        self.speak(f"Step {self._number(step)}: {self._task(step)}")
 
     def alert_step_complete(self, step: dict, next_step: dict):
-        self.speak(f"Step {self._number(step)} confirmed. {self._cue(next_step)}")
+        self.speak(f"Step {self._number(step)} confirmed. {self._task(next_step)}")
 
     def alert_skip(self, missing: dict):
-        self.speak(f"Stop. Step {self._number(missing)} is not confirmed. {self._cue(missing)}", priority=True)
+        self.speak(f"Stop. Step {self._number(missing)} is not confirmed. {self._task(missing)}", priority=True)
 
     def alert_too_early(self, seen: dict, missing: dict):
-        self.speak(f"Step {self._number(seen)} is too early. {self._cue(missing)}")
+        self.speak(f"Step {self._number(seen)} is too early. {self._task(missing)}")
 
     def alert_out_of_sequence(self, seen: dict, expected: dict):
-        self.speak(f"Step {self._number(seen)} is already confirmed. {self._cue(expected)}")
+        self.speak(f"Step {self._number(seen)} is already confirmed. {self._task(expected)}")
 
     def alert_waiting(self, step: dict):
-        self.speak(f"Step {self._number(step)} is still not confirmed. {self._cue(step)}")
+        self.speak(f"Step {self._number(step)} is still not confirmed. {self._task(step, again=True)}")
 
     def alert_unchecked(self):
         self.speak("Attention. Steps are not being checked. Too few pictures arrive.")
@@ -277,7 +318,10 @@ class VoiceAlertSystem:
                    "Attention. Monitoring could not start. Steps are not being checked.")
 
     def alert_checked_again(self, step: dict):
-        self.speak(f"Steps are being checked again. {self._cue(step)}")
+        self.speak(f"Steps are being checked again. {self._task(step)}")
+
+    def alert_microphone(self, works: bool):
+        self.speak("The microphone works again." if works else "The microphone does not work. Your questions are not heard.", after=True)
 
     def alert_experiment_complete(self):
         self.speak("Experiment complete. All steps confirmed.")

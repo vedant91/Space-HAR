@@ -98,3 +98,12 @@ def test_partial_video_starts_at_selected_project_id():
     assert sm.expected_step_id == 10
     with pytest.raises(ValueError, match="Unknown playback start"):
         ExperimentStateMachine(steps, start_step=99)
+
+
+def test_a_step_may_say_how_it_is_done(tmp_path):
+    """The help text is what the crew hears on asking for help."""
+    steps = [{"id": 1, "name": "Check the seal", "help": " The seal is on the left. "}, {"id": 2, "name": "Close the lid"}]
+    assert [s.get("help") for s in load_project(write_project(tmp_path, steps=steps)).steps] == ["The seal is on the left.", None]
+    for wrong in ("", 3, ["a"]):
+        with pytest.raises(ValueError, match=r"steps\[0\].help must be nonempty text"):
+            load_project(write_project(tmp_path, steps=[{**steps[0], "help": wrong}]))

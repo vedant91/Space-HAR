@@ -30,6 +30,7 @@ import socket
 import struct
 import tempfile
 import threading
+import time
 from urllib.parse import parse_qs, urlsplit
 
 import cv2
@@ -38,6 +39,10 @@ import numpy as np
 from config.experiment_config import STEP_CONFIDENCE_THRESHOLD
 from config.procedure import ACTIONS
 from gui.console import Console
+from gui.dictation import Dictation
+from pipeline.voice_alert import VoiceAlertSystem
+from pipeline.voice_input import Listener
+from pipeline.voice_questions import Questions
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +51,7 @@ MESH = Path(__file__).resolve().parents[1] / "models" / "body_mesh_fine.npz"    
 PAGES = {"/": ("index.html", "text/html"), "/monitor.css": ("monitor.css", "text/css"),
          **{f"/{name}": (name, "text/javascript") for name in ("monitor.js", "scene.js", "timeline.js", "setup.js", "ui.js")}}
 FRAME, STATE = 1, 2
+ENDS_S = 30                                               # that long a run may take to finish its last sentence and its recording
 LOCAL = ("127.0.0.1", "localhost")
 
 
@@ -58,11 +64,16 @@ def mesh_bytes():
     return b"".join(p.tobytes() + b"\0" * (-p.nbytes % 4) for p in parts)
 
 
-class Viewer:
-    """What one open page still has to get. A slow one loses the oldest messages; each stands on its own."""
+def packed(kind, payload):
+    return struct.pack("<IB", len(payload), kind) + payload
 
-    def __init__(self):
-        self.waiting, self.ready = deque(maxlen=24), threading.Condition()
+
+class Viewer:
+    """What one open page still has to get. A slow one loses the oldest messages; each stands on its own.
+    own: the page is open on this machine."""
+
+    def __init__(self, own):
+        self.own, self.waiting, self.ready = own, deque(maxlen=24), threading.Condition()
 
     def put(self, message):
         with self.ready:
@@ -82,6 +93,9 @@ class Monitor:
         self._state, self._events, self._numbers = {"phase": "loading"}, deque(maxlen=60), count(1)
         self._first, self._clock, self._readings, self._done = None, 0.0, deque(maxlen=300), {}
         self._orders, self._pipeline, self._files, self._mesh = queue.Queue(), None, tempfile.TemporaryDirectory(prefix="monitor-"), None
+        self.listener, self._questions, self._voice = Listener(self._heard, self.show), Questions(), None
+        self._dictation, self._saved, self._was_on = None, None, False       # a new experiment that is being spoken, the last one saved
+        self._one_starts = threading.Lock()               # to speak: a second page waits, or the microphone would stay on
         handler = type("Handler", (Handler,), {"monitor": self})
         for attempt in range(20):                         # another monitor may hold the port
             at = port and port + attempt                  # 0: any free one
@@ -109,6 +123,8 @@ class Monitor:
                 return None
 
     def close(self):
+        self.listener.close()
+        self._hush()
         self._server.shutdown()
         self._server.server_close()
         self._files.cleanup()
@@ -132,7 +148,8 @@ class Monitor:
                 if state.get("reading") and state.get("status"):
                     self._follow(state["clock"], state["reading"], state["status"])
             self._state = {**self._state, **state, "events": list(self._events), "readings": list(self._readings), "done": self._done}
-            self._send(STATE, self._state_bytes())
+            for own in {viewer.own for viewer in self._viewers}:
+                self._send(STATE, self._state_bytes(own), own)
 
     def _follow(self, clock, reading, status):
         """What the camera was sure to see, for the timeline: spans [from, to, step, whether that step was due]."""
@@ -148,8 +165,21 @@ class Monitor:
         else:
             self._readings.append([clock, clock, reading["step"], fits])
 
-    def _state_bytes(self):
-        return json.dumps(self._state, separators=(",", ":"), default=float).encode()         # default: numpy's numbers
+    def _state_bytes(self, own=True):
+        """own: for a page on this machine. Others do not get what is dictated, nor its name when it is saved."""
+        spoken, mic = self._dictation, dict(self.listener.state)
+        mic["ready"] = mic.pop("device") is not None      # not its name, which is often that of its owner
+        state = {**self._state, "mic": mic, "dictation": spoken.draft if own and spoken else None, "saved": self._saved if own else None}
+        return json.dumps(state, separators=(",", ":"), default=float).encode()               # default: numpy's numbers
+
+    def _send(self, kind, payload, own=None):
+        """own: only to the pages on this machine, or only to the others."""
+        message = packed(kind, payload)
+        with self._lock:
+            for viewer in self._viewers:
+                if own in (None, viewer.own):
+                    viewer.put(message)
+        return message
 
     def begin(self, title, steps, source):
         """A new run is being loaded. source: name of the video, None for the camera."""
@@ -162,7 +192,8 @@ class Monitor:
             self._state = {"phase": "loading", "run": next(self._numbers), "title": title, "source": source,
                            "steps": [{"id": s["id"], "name": s["name"], "number": s.get("number", s["id"]), "status": "PENDING",
                                       "plan": plan(s)} for s in steps]}
-            self.show()
+        self._end_dictation()                             # and from now on _dictate() refuses to begin one
+        self.show()
 
     def put_nowait(self, event):
         """The pipeline's events; it treats the monitor like the queue of the Qt window."""
@@ -179,19 +210,14 @@ class Monitor:
     def put(self, event, timeout=None):
         self.put_nowait(event)
 
-    def _send(self, kind, payload):
-        message = struct.pack("<IB", len(payload), kind) + payload
-        with self._lock:
-            for viewer in self._viewers:
-                viewer.put(message)
-        return message
-
     # ── from the page ────────────────────────────────────────────────────
 
     def attach(self, pipeline):
-        """The run that orders from the page go to. It takes over the settings."""
+        """The run that orders from the page go to. It takes over the settings and the microphone."""
         self._pipeline = pipeline
         if pipeline is not None:
+            self._hush()
+            pipeline.voice.listener = self.listener
             pipeline.configure(**self.console.settings(self.project))
 
     def next_source(self):
@@ -216,6 +242,19 @@ class Monitor:
             return None
         if path == "/experiment":
             self.console.save(handler.json())
+            return None
+        if path == "/microphone" and query.get("on") in (["1"], ["0"]):
+            on = query["on"] == ["1"]
+            if not on:
+                self._end_dictation()
+            self.listener.switch(on)
+            return None
+        if path == "/dictation":
+            if "end" in query:
+                self._end_dictation()
+            else:
+                self._dictate(handler.json())
+            self.show()
             return None
         if path in ("/stop", "/repeat"):
             if self._pipeline is None:
@@ -265,14 +304,86 @@ class Monitor:
             self._pipeline.stop()
         return None
 
-    def watch(self):
-        viewer = Viewer()
+    # ── from the microphone ──────────────────────────────────────────────
+
+    def _heard(self, sentence):
+        """Something was said; the listener's thread tells it."""
+        spoken, run = self._dictation, self._pipeline
+        if spoken is not None:
+            if answer := spoken.hear(sentence):
+                self._say(answer)
+            if spoken.over:
+                self._end_dictation()
+        elif run is not None:
+            run.hear(sentence)
+            return
+        elif words := self._questions.addressed(sentence):
+            answer = "The experiment is still being loaded." if self._state["phase"] == "loading" else "No experiment is running."
+            self._say(answer)
+            self.put_nowait(("heard", {"words": words, "answer": answer}))
+        self.show()
+
+    def _dictate(self, form):
+        """From now on every sentence is about a new experiment, or about the one in the form of the page.
+        This ends the running one, but only when speaking can work."""
+        loading = "An experiment is being loaded. Try again in a moment."
+        with self._one_starts:
+            if self._state["phase"] == "loading":
+                raise ValueError(loading)
+            spoken = Dictation(form, self.console.save)
+            question = spoken.begin()
+            self._end_dictation()                         # of another page
+            self._was_on = self.listener.state["on"]
+            self.listener.switch(True)
+            late = time.monotonic() + ENDS_S
+            if (run := self._pipeline) is not None:
+                run.stop()
+            while self._pipeline is not None and time.monotonic() < late:
+                time.sleep(.05)
+            with self._lock:                              # meanwhile somebody may have pressed something else
+                problem = ("The running experiment has not ended yet. Try again in a moment." if self._pipeline is not None
+                           else loading if self._state["phase"] == "loading"
+                           else "The microphone was turned off." if not self.listener.state["on"]
+                           else None)
+                self._dictation = None if problem else spoken
+            if problem:
+                if not self._was_on:
+                    self.listener.switch(False)
+                raise ValueError(problem)
+            self._say(question)
+
+    def _end_dictation(self):
+        with self._lock:
+            spoken, self._dictation = self._dictation, None
+        if spoken is not None:
+            if spoken.saved:
+                self._saved = {"n": next(self._numbers), "name": spoken.saved}
+            self.listener.switch(self._was_on)
+
+    def _say(self, text):
+        """Between two runs, when no pipeline has a voice."""
+        with self._lock:
+            if self._voice is None:
+                self._voice = VoiceAlertSystem(enabled=False)
+                self._voice.listener = self.listener
+            self._voice.switch(self.console.settings()["voice"])
+            self._voice.speak(text)
+
+    def _hush(self):
+        with self._lock:
+            voice, self._voice = self._voice, None
+        if voice is not None:
+            voice.close()
+
+    # ── the pages ────────────────────────────────────────────────────────
+
+    def watch(self, own):
+        viewer = Viewer(own)
         with self._lock:
             self._viewers.append(viewer)
         if self._last_frame:
             viewer.put(self._last_frame)
-        state = self._state_bytes()
-        viewer.put(struct.pack("<IB", len(state), STATE) + state)
+        viewer.put(packed(STATE, self._state_bytes(own)))
         return viewer
 
     def leave(self, viewer):
@@ -287,7 +398,7 @@ class Monitor:
     def setup(self):
         """Everything the page's other tabs start from."""
         return {"settings": self.console.settings(self.project), "experiments": self.console.experiments(),
-                "machine": {**self.console.machine(), "share": self.network_url()}}
+                "machine": {**self.console.machine(), "share": self.network_url(), "microphone": self.listener.state["device"]}}
 
 
 def answers(port):
@@ -382,7 +493,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/draft":
             try:
                 steps = self.monitor.console.draft("draft", query.get("step", []))["steps"]
-                self._json([s["action"] == "manual" for s in steps])
+                self._json([{"crew": s["action"] == "manual", "help": ACTIONS.get(s["action"], {}).get("help")} for s in steps])
             except ValueError as exc:
                 self._answer(str(exc).encode(), "text/plain; charset=utf-8", HTTPStatus.BAD_REQUEST)
         elif path in ("/log", "/recording") and (file := self.monitor.console.download(path[1:], query.get("name", [""])[0])):
@@ -396,11 +507,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        viewer = self.monitor.watch()
+        viewer = self.monitor.watch(self._own_machine())
         try:
             while True:
                 # Silence now and then becomes an empty message: it finds pages that have gone.
-                self.wfile.write(viewer.get(5) or struct.pack("<IB", 0, 0))
+                self.wfile.write(viewer.get(5) or packed(0, b""))
         finally:
             self.monitor.leave(viewer)
 

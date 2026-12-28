@@ -1,8 +1,8 @@
 // The monitor: takes in the stream of gui/monitor.py, keeps picture and body in step, and shows how the procedure goes.
 import { COLOURS, LEFT, RIGHT, Scene, UNDER, fit, mix, skeleton } from "/scene.js";
-import { setup } from "/setup.js";
+import { dictated, setup } from "/setup.js";
 import { drawTimeline } from "/timeline.js";
-import { $, ask, list, minutes, node, put } from "/ui.js";
+import { $, ask, happened, list, minutes, node, put } from "/ui.js";
 
 const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const FINGERS = [0, 1, 2, 3, 4].flatMap(f => [[0, 4 * f + 1], [4 * f + 1, 4 * f + 2], [4 * f + 2, 4 * f + 3], [4 * f + 3, 4 * f + 4]]);
@@ -92,6 +92,7 @@ function news(next) {
     if (!boxed || state.t > boxed.t) boxes.push({ t: state.t, boxes: state.boxes });
     if (boxes.length > 60) boxes.shift();
   }
+  dictated(state);
   write();
 }
 
@@ -225,6 +226,7 @@ const TOLD = {
   camera_lost: () => ["The camera has stopped. Steps are no longer checked", "bad"],
   uncertain: what => [`Unsure near step ${number(what.expected_step_id)}. Please check`, "warn"],
   stopped: () => ["Monitoring stopped by a fault", "bad"],
+  heard: what => [`“${what.words}”`, "crew", what.answer],
 };
 
 /** Seconds without an analysed picture, from the third on: the camera or the analysis hangs. */
@@ -256,7 +258,8 @@ function verdict() {
 }
 
 function health() {
-  const status = state.status, live = state.phase === "live", rows = [["Elapsed", minutes(state.clock ?? 0), ""]];
+  const status = state.status, live = state.phase === "live", rows = [["Elapsed", minutes(state.clock ?? 0), ""]], mic = state.mic;
+  if (mic?.on) rows.push(["Microphone", ...(mic.problem ? ["Fault", "bad"] : mic.ready ? ["On", "good"] : ["Starting", ""])]);
   if (!live || !status) return rows;
   rows.push(["Recording", ...(status.recording_active ? ["On", "good"] : status.recording_wanted ? ["Failed", "bad"] : ["Off", "warn"])]);
   rows.push(["Stream", ...(!status.stream_target ? ["Off", ""] : status.streaming_active ? [status.stream_target, "good"] : ["Down", "bad"])]);
@@ -292,7 +295,7 @@ function facts() {
 
 function write() {
   const status = state.status, now = status?.current_step, hold = status?.recovery?.active, all = steps(), live = state.phase === "live";
-  const over = ["ended", "error"].includes(state.phase), [level, word, why] = verdict();
+  const over = ["ended", "error"].includes(state.phase), [level, word, why] = verdict(), mic = state.mic ?? {};
   put($("title"), state.title || "Experiment monitor");
   document.title = `${word}: ${state.title || "Experiment monitor"}`;
   $("verdict").className = level;
@@ -305,6 +308,8 @@ function write() {
   $("open").disabled = $("camera").disabled = !link || state.phase === "loading";
   $("again").disabled = !link || state.phase === "loading";
   $("stop").disabled = !live;
+  $("mic").disabled = !link;
+  put($("mic"), mic.on ? "Turn off microphone" : "Turn on microphone");
 
   // the step
   $("now").className = `panel ${hold ? "bad" : ""}`;
@@ -320,9 +325,11 @@ function write() {
   } else {
     put($("count"), now ? `Step ${now.number ?? now.id} of ${status.protocol_length}` : "");
     put($("step"), now?.name ?? "");
-    put($("what"), now?.manual ? "The camera cannot check this step. Confirm it when the crew has done it." : now?.voice_cue?.replace(/^Step \d+[:.] /, "") || "");
+    put($("what"), now?.manual ? `The camera cannot check this step. Confirm it when the crew has done it${mic.ready ? `, or say: “Monitor, step ${now.number ?? now.id} is done”` : ""}.` : now?.voice_cue?.replace(/^Step \d+[:.] /, "") || "");
   }
   put($("next"), next && !hold ? `Next: ${next.name}` : "");
+  $("ask").className = mic.problem ? "bad" : mic.speaking ? "good" : "";
+  put($("ask"), !mic.on ? "" : mic.problem ?? (mic.speaking ? "Hearing you" : mic.ready && live && now ? "Say “Monitor”, then: help, what is next, what is wrong, or how far are we" : ""));
   $("answers").hidden = !(operator && live && now);
   $("confirm").hidden = !now?.manual;
   if ($("confirm").dataset.step !== String(now?.id)) { $("confirm").dataset.step = now?.id; $("confirm").disabled = false; }
@@ -348,7 +355,7 @@ function write() {
   if (changed) $("steps").querySelector("[aria-current]")?.scrollIntoView({ block: "nearest" });
   rows.forEach(([id], i) => $("steps").children[i].style.setProperty("--sure", live && id === state.reading?.step ? state.reading.sure : 0));
   const told = (state.events ?? []).filter(e => TOLD[e.kind]).map(e => [e.clock, ...TOLD[e.kind](e.what)]);
-  list($("log"), told.reverse(), ([clock, text, colour]) => [node("li", [node("time", minutes(clock)), node("span", text)], { className: colour })]);
+  list($("log"), told.reverse(), ([clock, text, colour, more]) => [happened(clock, text, colour, more)]);
   put($("nobody"), live && !state.body ? "The 3D body could not be started. The monitor's own output says why." : live && !poses.at(-1)?.people.length ? "Nobody in view" : "");
 }
 
@@ -369,6 +376,7 @@ $("again").onclick = () => { if (state.phase !== "live" || state.status?.experim
 $("stop").onclick = () => { if (state.status?.experiment_complete || confirm("Stop monitoring? The experiment is not complete.")) ask("/stop"); };
 $("confirm").onclick = async e => { e.target.disabled = true; if (!await ask(`/confirm?step=${e.target.dataset.step}`)) e.target.disabled = false; };
 $("repeat").onclick = () => ask("/repeat");
+$("mic").onclick = () => ask(`/microphone?on=${state.mic?.on ? 0 : 1}`);
 $("full").onclick = () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
 document.addEventListener("fullscreenchange", () => put($("full"), document.fullscreenElement ? "Leave full screen" : "Full screen"));
 $("views").onclick = e => { if (e.target.dataset.view) scene?.look(e.target.dataset.view); };

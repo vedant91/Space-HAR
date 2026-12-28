@@ -16,7 +16,7 @@ If you have time to read only one section after this one, read **§8**. The ship
 |---|---|---|
 | Set up an experiment in words | Offline project editor, controlled phrases, JSON, reusable action mappings, custom checkpoints | No general language or procedure reasoning. New actions need observable criteria or labeled training data. |
 | Complete steps automatically | BAS activity recognition, extra evidence for BAS library projects, separate tagged transfer verifier | A green step only means the checks implemented for that mode passed. |
-| Guide without looking at a screen | Local speech for startup, next step, reminders, holds, recovery and completion | Some BAS projects explicitly require crew confirmation and cannot run headless. |
+| Guide without looking at a screen | Local speech for startup, next step, reminders, holds, recovery and completion | Some BAS projects explicitly require crew confirmation. They need the monitor page or `--listen`. |
 | Handle microgravity | A suited Blender rig, orientation sweeps, animated drift, rotated pose search, relative coordinates, synthetic free-flight examples | Simulated motion and geometric heuristics do not establish a learned physical model of microgravity. |
 | See accurate 3D motion | 33-joint skeletons, depth regressors, four rendered perspectives and experimental calibrated multi-camera tracks | Single-camera depth and contact remain ambiguous. No validated full-body mesh, absolute station pose or instrument state. |
 | Learn from mistakes | Supervised activity-head adaptation with replay, reviewed labels and independent audit inputs | No autonomous in-flight learning or automatic release of updated weights. |

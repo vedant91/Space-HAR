@@ -102,8 +102,7 @@ def load_project(path: str | Path) -> Project:
             seen.add(step_id)
             name_of_step = _text(step.get("name"), f"{prefix}.name")
             entry = {"id": step_id, "name": name_of_step, "number": index}
-            if "voice_cue" in step:
-                entry["voice_cue"] = _text(step["voice_cue"], f"{prefix}.voice_cue")
+            entry.update({key: _text(step[key], f"{prefix}.{key}") for key in ("voice_cue", "help") if key in step})
             if "required_objects" in step:
                 objects = step["required_objects"]
                 if not isinstance(objects, list):

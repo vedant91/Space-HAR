@@ -108,7 +108,7 @@ class Console:
     def experiments(self):
         """All that can be chosen. `file` names it, "" is the built-in one. `problem` says why it cannot start."""
         listed = [{"file": "", "name": BUILT_IN, "problem": None, "editable": False,
-                   "steps": [{"name": s["name"], "crew": False} for s in EXPERIMENT_STEPS]}]
+                   "steps": [{"name": s["name"], "crew": False, "help": s["help"]} for s in EXPERIMENT_STEPS]}]
         for path in sorted(self.projects.glob("*.json")):
             try:
                 project = load_project(path)
@@ -116,7 +116,7 @@ class Console:
                 listed.append({"file": path.stem, "name": path.stem, "problem": str(exc.__cause__ or exc), "editable": False, "steps": []})
                 continue
             listed.append({"file": path.stem, "name": project.name, "problem": self._missing(project), "editable": project.library == "bas",
-                           "steps": [{"name": s["name"], "crew": bool(s.get("manual"))} for s in project.steps]})
+                           "steps": [{"name": s["name"], "crew": bool(s.get("manual")), "help": s.get("help", "")} for s in project.steps]})
         return listed
 
     @staticmethod
@@ -136,21 +136,30 @@ class Console:
         return project
 
     @staticmethod
-    def draft(name, lines):
-        """The experiment these lines make. Every step is confirmed by the camera or, with action "manual", by the crew."""
+    def draft(name, lines, helps=None):
+        """The experiment these lines make. Every step is confirmed by the camera or, with action "manual", by the crew.
+        helps: what the crew hears on asking for help, one text for each step, "" for none."""
         if not (isinstance(name, str) and len(name) <= 80 and name.isprintable()):
             raise ValueError("Give the experiment a name of at most 80 characters.")
         if not (isinstance(lines, list) and 0 < len(lines) <= 60):
             raise ValueError("An experiment has 1 to 60 steps.")
         if not all(isinstance(s, str) and s.strip() and len(s) <= 160 and s.isprintable() for s in lines):
             raise ValueError("Every step needs a text of at most 160 characters.")
-        return make_procedure(name, "\n".join(lines))
+        helps = [""] * len(lines) if helps is None else helps
+        if not (isinstance(helps, list) and len(helps) == len(lines) and all(isinstance(h, str) and len(h) <= 300 and h.isprintable() for h in helps)):
+            raise ValueError("A help text has at most 300 characters.")
+        project = make_procedure(name, "\n".join(lines))
+        for step, text in zip(project["steps"], helps):
+            if text.strip():
+                step["help"] = text.strip()
+        return project
 
     def save(self, raw):
-        """raw: name, steps (texts) and, for a changed experiment, the file it came from. A new name makes a new experiment."""
+        """raw: name, steps and their help (texts) and, for a changed experiment, the file it came from. A new name makes a
+        new experiment."""
         if not isinstance(raw, dict):
             raise ValueError("Unknown request.")
-        project = self.draft(raw.get("name"), raw.get("steps"))
+        project = self.draft(raw.get("name"), raw.get("steps"), raw.get("help"))
         path = self.projects / f"{project['id']}.json"
         with self._lock:
             if path.exists():
@@ -159,7 +168,8 @@ class Console:
                 if load_project(path).library != "bas":
                     raise ValueError("This experiment uses its own model and cannot be edited here.")
                 old = json.loads(path.read_text(encoding="utf-8"))
-                known = {s["name"]: s for s in old["steps"]}      # keep what only the file can say, such as a voice cue
+                # keep what only the file can say, such as a voice cue
+                known = {s["name"]: {k: v for k, v in s.items() if k != "help" or "help" not in raw} for s in old["steps"]}
                 project = {**old, **project, "voice": old.get("voice", project["voice"]),
                            "steps": [{**known.get(s["name"], {}), **s} for s in project["steps"]]}
             self._write(path, project, load_project)
@@ -203,6 +213,7 @@ class Console:
             "holds": [{"at": clock(e), "kind": e["event"], "expected": e["expected_step_id"], "observed": e["observed_step_id"]}
                       for e in of(*HOLDS)],
             "alerts": [{"at": clock(e), "text": e["message"]} for e in of("alert")],
+            "asked": [{"at": clock(e), "words": e["words"], "answer": e["answer"]} for e in of("crew_voice")],
             "recordings": [e["file"] for e in of("recording") if (self.recordings / Path(e["file"]).name).is_file()]}
 
     def download(self, kind, name):

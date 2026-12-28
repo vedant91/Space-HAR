@@ -29,6 +29,9 @@ google-genai>=0.8.0
 sounddevice>=0.5.0      # Plays the bundled voice. Linux also needs: sudo apt install libportaudio2
 pyttsx3>=2.90           # Speech of the system, where there is no say or espeak
 
+# ── Talking to the program (optional, docs/monitor.md) ────────
+# moonshine-voice==0.1.6   # Then: python tools/fetch_speech_model.py. Not for Macs with an Intel processor
+
 # ── GUI ────────────────────────────────────────────────────────
 PyQt6>=6.5.0
 

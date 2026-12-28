@@ -63,17 +63,17 @@ def make(monkeypatch, tiny_lstm_ckpt):
 
 
 @pytest.fixture
-def page(tmp_path, monkeypatch):
+def page(tmp_path):
     """The real monitor. `sent` is what an open page gets, `on` what happens as soon as the page has such an event."""
     page = Monitor(port=0, console=Console(file=tmp_path / "settings.json"))
     page.sent, page.on = [], {}
 
-    def send(kind, payload):
-        if kind == STATE:
-            page.sent.append(json.loads(payload))
+    def put(message):
+        if message[4] == STATE:
+            page.sent.append(json.loads(message[5:]))
             for event in page.sent[-1]["events"]:
                 page.on.pop(event["kind"], lambda: None)()
-    monkeypatch.setattr(page, "_send", send)
+    page.watch(own=True).put = put
     page.begin("Sorting", [], None)
     yield page
     page.close()
