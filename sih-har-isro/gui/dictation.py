@@ -106,7 +106,10 @@ class Dictation:
 
     def _do(self, sentence):
         said, asked, self._asked = sentence.strip(" .,:;!?"), self._asked, None
-        order = re.sub(r"^(monitor\W+)?(please\W+)?|\W+please$", "", said, flags=re.IGNORECASE)           # "Monitor" as during a run
+        order = re.sub(r"^(monitor\W+)?(please\W+)?", "", said, flags=re.IGNORECASE)           # "Monitor" as during a run
+        head = order[:-len("please")]
+        if order.lower().endswith("please") and head[-1:] in {" ", ",", ";", ":", "-"}:
+            order = head.rstrip(" ,;:-")
         for pattern, do in COMMANDS:
             if (match := pattern.fullmatch(order)) and (self._alone or not LETTERS.fullmatch(order)):
                 return do(self, **{key: number(value) if key == "step" and value else value for key, value in match.groupdict().items()})
