@@ -19,6 +19,7 @@ EXPERIMENT_STEPS = [
         "duration_hint_sec": 5,
         "required_objects": ["main_box"],
         "voice_cue": "Step 1: Approach the main box.",
+        "help": "Move close to the main box and hold your hands near it.",
         "implied_by_next": True,     # nobody opens the box from afar: opening it is proof enough
     },
     {
@@ -28,6 +29,7 @@ EXPERIMENT_STEPS = [
         "duration_hint_sec": 4,
         "required_objects": ["main_box"],
         "voice_cue": "Step 2: Open the main box.",
+        "help": "Lift the lid until it stays open.",
     },
     {
         "id": 3,
@@ -36,6 +38,7 @@ EXPERIMENT_STEPS = [
         "duration_hint_sec": 5,
         "required_objects": ["red_box", "hand"],
         "voice_cue": "Step 3: Pick up the red box.",
+        "help": "Take the red box out of the main box. Keep your hands in view of the camera.",
     },
     {
         "id": 4,
@@ -44,6 +47,7 @@ EXPERIMENT_STEPS = [
         "duration_hint_sec": 6,
         "required_objects": ["red_box", "hand"],
         "voice_cue": "Step 4: Examine the red box.",
+        "help": "Hold the red box at eye level and turn it slowly.",
     },
     {
         "id": 5,
@@ -52,6 +56,7 @@ EXPERIMENT_STEPS = [
         "duration_hint_sec": 4,
         "required_objects": ["red_box"],
         "voice_cue": "Step 5: Place the red box in the designated zone.",
+        "help": "Put the red box into its marked place, then take your hands away.",
     },
     {
         "id": 6,
@@ -60,6 +65,7 @@ EXPERIMENT_STEPS = [
         "duration_hint_sec": 5,
         "required_objects": ["yellow_box", "hand"],
         "voice_cue": "Step 6: Pick up the yellow box.",
+        "help": "Take the yellow box out of the main box. Keep your hands in view of the camera.",
     },
     {
         "id": 7,
@@ -68,6 +74,7 @@ EXPERIMENT_STEPS = [
         "duration_hint_sec": 6,
         "required_objects": ["yellow_box", "hand"],
         "voice_cue": "Step 7: Examine the yellow box.",
+        "help": "Hold the yellow box at eye level and turn it slowly.",
     },
     {
         "id": 8,
@@ -76,6 +83,7 @@ EXPERIMENT_STEPS = [
         "duration_hint_sec": 4,
         "required_objects": ["yellow_box"],
         "voice_cue": "Step 8: Place the yellow box in the designated zone.",
+        "help": "Put the yellow box into its marked place, then take your hands away.",
     },
 ]
 # ── YOLO Detection Classes ────────────────────────────────────

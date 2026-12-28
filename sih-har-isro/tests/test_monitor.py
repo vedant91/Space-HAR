@@ -5,16 +5,20 @@ import shutil
 import struct
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
 import pytest
 
+from config.experiment_config import EXPERIMENT_STEPS
 from config.procedure import make_procedure
 from config.project import BAS_CHECKPOINT
 from gui import monitor as web
 from gui.console import Console
 from gui.monitor import FRAME, STATE, Monitor
+from pipeline import voice_input
 from pipeline.logger import ExperimentLogger
 from pipeline.playback import Playback
 
@@ -71,6 +75,8 @@ class Run:
     def __init__(self):
         import queue
         self.manual_requests, self.stopped, self.settings, self.repeated = queue.Queue(), False, [], 0
+        self.voice, self.heard = SimpleNamespace(listener=None), []
+        self.hear = self.heard.append
 
     def stop(self):
         self.stopped = True
@@ -114,7 +120,7 @@ def test_a_shared_monitor_can_be_watched_but_not_controlled(make):
     lan = f"192.168.1.20:{m.port}"
     assert ask(m, "GET", "/", Host=lan)[0] == 200 and json.loads(ask(m, "GET", "/me", Host=lan)[1])["operator"] is False
     assert ask(m, "GET", "/live", Host="evil.example")[0] == 403                                    # by name: not even that
-    for path in ("/quit", "/stop", "/settings", "/experiment", "/repeat"):
+    for path in ("/quit", "/stop", "/settings", "/experiment", "/repeat", "/microphone?on=1", "/dictation"):
         assert ask(m, "POST", path, b"{}", Host=lan, Origin=f"http://{lan}")[0] == 403 and not run.stopped
     for path in ("/setup", "/runs", "/draft?step=x", "/log?name=a.txt", "/recording?name=a.mp4"):
         assert ask(m, "GET", path, Host=lan)[0] == 403 and ask(m, "GET", path)[0] != 403
@@ -228,7 +234,8 @@ def test_an_experiment_is_written_changed_and_never_overwritten(make, tmp_path):
     save = lambda **raw: ask(m, "POST", "/experiment", json.dumps(raw), **own(m))
     listed = lambda: {e["file"]: e for e in json.loads(ask(m, "GET", "/setup")[1])["experiments"]}
     lines = ["Pick up the red box", "Verify the seal", "Place the red box"]
-    assert json.loads(ask(m, "GET", "/draft?step=Pick%20up%20the%20red%20box&step=Verify%20the%20seal")[1]) == [False, True]
+    assert json.loads(ask(m, "GET", "/draft?step=Pick%20up%20the%20red%20box&step=Verify%20the%20seal")[1]) == [
+        {"crew": False, "help": EXPERIMENT_STEPS[2]["help"]}, {"crew": True, "help": None}]
     assert ask(m, "GET", "/draft")[0] == 400
     for wrong in (dict(name="", steps=lines), dict(name="A", steps=[]), dict(name="A", steps=["x"] * 61), dict(name="A", steps=["a\nb"]),
                   dict(name="A", steps="Pick"), dict(name="A" * 81, steps=lines), dict(steps=lines)):
@@ -245,6 +252,22 @@ def test_an_experiment_is_written_changed_and_never_overwritten(make, tmp_path):
     raw = json.loads(file.read_text())
     assert [s["id"] for s in raw["steps"]] == [1, 2] and raw["steps"][0]["voice_cue"] == "Look at the seal." and raw["voice"] == {"enabled": False}
     assert [f.name for f in (tmp_path / "projects").iterdir()] == ["seal-check.json"]
+
+
+def test_the_help_text_of_a_step_is_kept_changed_and_removed(make, tmp_path):
+    m, lines = make(), ["Pick up the red box", "Verify the seal"]
+    save = lambda **raw: ask(m, "POST", "/experiment", json.dumps({"name": "Seal check", "steps": lines, "file": "seal-check", **raw}), **own(m))
+    helps = lambda: [s["help"] for e in json.loads(ask(m, "GET", "/setup")[1])["experiments"] if e["file"] == "seal-check" for s in e["steps"]]
+    for wrong in (["one"], ["", "x" * 301], ["", "a\nb"], ["", 3], "help"):
+        status, text = save(help=wrong)
+        assert status == 400 and "help text" in text, wrong
+    assert not list((tmp_path / "projects").iterdir())
+    assert save(help=["", " It is on the left. "])[0] == 200 and helps() == ["", "It is on the left."]
+    assert "help" not in json.loads((tmp_path / "projects" / "seal-check.json").read_text())["steps"][0]
+    assert save()[0] == 200 and helps() == ["", "It is on the left."]                               # nothing said about help: it stays
+    assert save(steps=lines[::-1], help=["It is on the right.", ""])[0] == 200 and helps() == ["It is on the right.", ""]
+    assert save(help=["", ""])[0] == 200 and helps() == ["", ""]
+    assert json.loads(ask(m, "GET", "/setup")[1])["experiments"][0]["steps"][0]["help"] == EXPERIMENT_STEPS[0]["help"]
 
 
 def test_only_an_experiment_that_can_run_is_started(make, tmp_path):
@@ -286,6 +309,7 @@ def test_past_runs_are_read_from_their_logs(make, tmp_path):
         log.log_experiment_ended(1)
     log = ExperimentLogger(log_dir=str(logs), total_steps=1, project_name="Other")
     log.log_experiment_start("Camera 0")
+    log.log_heard("what is next", "Now step 1. Lift.")
     log.log_step_complete(1, "Lift", .8, 1.)
     log.log_experiment_complete(3., 1, 0, recovery_events=1)
     text = log.txt_path.read_text()
@@ -294,6 +318,7 @@ def test_past_runs_are_read_from_their_logs(make, tmp_path):
         f.write('{"event": "aler')                        # the power went
     runs = {r["experiment"]: r for r in json.loads(ask(m, "GET", "/runs")[1])}
     assert len(runs) == 2 and runs["Other"]["outcome"] == "RECOVERED" and runs["Other"]["source"] == "Camera 0"
+    assert [(a["words"], a["answer"]) for a in runs["Other"]["asked"]] == [("what is next", "Now step 1. Lift.")]
     run = runs["Red and yellow box sorting"]
     assert run["outcome"] == "INCOMPLETE" and run["total"] == 2 and [s["name"] for s in run["steps"]] == ["Open the box"] and run["recordings"] == []
     (tmp_path / "recordings" / "experiment_1.mp4").write_bytes(b"film")
@@ -346,3 +371,189 @@ def test_a_camera_that_fails_is_reported_and_stop_ends_the_playing():
     endless.read()
     endless.stop()
     assert not any(t.name == "playback" for t in threading.enumerate())
+
+
+# ── the microphone ───────────────────────────────────────────────────────
+
+class Ears:
+    """Stands in for pipeline/voice_input.py: no microphone. `hear` is what somebody says."""
+    missing = None
+
+    def __init__(self, hear, changed):
+        self.hear, self._changed, self.state = hear, changed, voice_input.OFF
+
+    def switch(self, on):
+        if on and self.missing:
+            raise ValueError(self.missing)
+        self.state = {**voice_input.OFF, "on": on, "device": "Headset" if on else None}
+        self._changed()
+
+    def close(self):
+        self.switch(False)
+
+
+class Voice:
+    def __init__(self, enabled):
+        self.enabled, self.closed, self.listener = enabled, False, None
+
+    def switch(self, enabled):
+        self.enabled = enabled
+
+    def speak(self, text):
+        spoken.append(text)
+
+    def close(self, timeout=15):
+        self.closed = True
+
+
+spoken = []
+
+
+@pytest.fixture
+def talking(monkeypatch, make):
+    """A monitor, what its pages know, and what it has said between runs."""
+    spoken.clear()
+    monkeypatch.setattr(web, "Listener", Ears)
+    monkeypatch.setattr(web, "VoiceAlertSystem", Voice)
+    m = make()
+    m.show(phase="ended")
+    m.shown = lambda: json.loads(m._state_bytes())
+    m.post = lambda path, raw=None: ask(m, "POST", path, None if raw is None else json.dumps(raw), **own(m))
+    return m
+
+
+def test_the_microphone_is_off_until_somebody_turns_it_on(talking):
+    m, setup = talking, lambda: json.loads(ask(talking, "GET", "/setup")[1])
+    assert m.shown()["mic"] == {"on": False, "ready": False, "problem": None, "speaking": False} and m.shown()["dictation"] is None
+    assert setup()["machine"]["microphone"] is None
+    assert m.post("/microphone")[0] == m.post("/microphone?on=yes")[0] == 400 and not m.listener.state["on"]
+    assert m.post("/microphone?on=1")[0] == 200 and m.shown()["mic"]["ready"]
+    assert setup()["machine"]["microphone"] == "Headset" and b"Headset" not in m._state_bytes()     # often a name of its owner
+    m.begin("Sorting", STEPS, None)
+    assert m.shown()["mic"]["on"]                           # the next run does not change that
+    assert m.post("/microphone?on=0")[0] == 200 and not m.shown()["mic"]["on"]
+    m.listener.missing = "Speech recognition is not installed."
+    assert m.post("/microphone?on=1") == (400, "Speech recognition is not installed.")
+    assert "microphone" not in setup()["settings"]          # and it is not remembered
+
+
+def test_the_run_gets_the_microphone_and_what_is_said(talking):
+    m, run = talking, Run()
+    m.post("/microphone?on=1")
+    m.attach(run)
+    m.listener.hear("Can you help me?")
+    assert run.voice.listener is m.listener and run.heard == ["Can you help me?"] and not spoken
+
+
+def test_between_runs_a_question_is_answered_too(talking):
+    m = talking
+    m.post("/microphone?on=1")
+    m.listener.hear("Can you help me?")                     # said to somebody else
+    assert not spoken and not m.shown().get("events")
+    m.show(phase="loading")
+    m.listener.hear("Monitor, what is next?")
+    assert spoken == ["The experiment is still being loaded."]
+    m.show(phase="ended")
+    m.listener.hear("Monitor.")
+    m.listener.hear("What is next?")
+    assert spoken[1:] == ["No experiment is running."]
+    assert m._voice.enabled and m._voice.listener is m.listener                                  # which is deaf while it speaks
+    m.post("/settings", {"voice": False})
+    m.listener.hear("Monitor, what is next?")
+    assert not m._voice.enabled
+    event = m.shown()["events"][-2]
+    assert event["kind"] == "heard" and event["what"] == {"words": "What is next?", "answer": "No experiment is running."}
+    voice, run = m._voice, Run()
+    m.attach(run)                                           # a run has its own voice
+    assert voice.closed and m._voice is None
+
+
+def test_an_experiment_is_spoken_and_saved(talking, tmp_path):
+    m = talking
+    assert m.post("/dictation", {"name": "Seal check", "steps": ["Open the main box"], "help": [""]})[0] == 200
+    assert m.shown()["mic"]["on"] and [s["name"] for s in m.shown()["dictation"]["steps"]] == ["Open the main box"]
+    assert spoken == ["Say one step after the other."]
+    m.listener.hear("Step two.")                            # and after a pause
+    assert "" not in spoken and m.shown()["dictation"]["heard"] == "Step two."
+    m.listener.hear("Verify the seal.")
+    assert spoken[-1] == "Step 2. Verify the seal. The crew confirms it." == m.shown()["dictation"]["answer"]
+    m.listener.hear("Save.")
+    assert spoken[-1] == "Seal check is saved. It has 2 steps." and m.shown()["dictation"] is None
+    assert [s["name"] for s in json.loads((tmp_path / "projects" / "seal-check.json").read_text())["steps"]] == ["Open the main box", "Verify the seal"]
+    assert not m.shown()["mic"]["on"]                       # it was off before
+    assert m.shown()["saved"]["name"] == "Seal check"
+
+
+def test_speaking_can_be_ended_on_the_page_and_leaves_the_microphone_as_it_was(talking, tmp_path):
+    m = talking
+    m.post("/microphone?on=1")
+    m.post("/dictation", {})
+    m.listener.hear("Verify the seal.")
+    assert m.post("/dictation?end=1")[0] == 200
+    assert m.shown()["dictation"] is None and m.shown()["mic"]["on"] and not (tmp_path / "projects" / "seal-check.json").exists()
+    assert m.post("/dictation?end=1")[0] == 200             # twice does no harm
+    m.post("/dictation", {})
+    assert m.post("/microphone?on=0")[0] == 200 and m.shown()["dictation"] is None                # nobody listens any more
+    assert m.post("/dictation", {"steps": [3]})[0] == 400 and not m.shown()["mic"]["on"]
+
+
+def test_speaking_an_experiment_ends_the_running_one_first(talking, monkeypatch):
+    """The page has asked whether it may. What cannot work must not stop anything."""
+    m, run = talking, Run()
+    m.attach(run)
+    monkeypatch.setattr(Ears, "missing", "Speech recognition is not installed.")
+    assert m.post("/dictation", {}) == (400, "Speech recognition is not installed.") and not run.stopped
+    monkeypatch.setattr(Ears, "missing", None)
+    assert m.post("/dictation", {"steps": [3]})[0] == 400 and not run.stopped and not m.shown()["mic"]["on"]
+    run.stop = lambda: threading.Timer(.3, m.attach, [None]).start()                              # it takes a moment
+    began = time.monotonic()
+    assert m.post("/dictation", {})[0] == 200 and time.monotonic() - began > .3 and m.shown()["dictation"]
+    phases, switch = [], m.listener.switch
+    m.listener.switch = lambda on: (phases.append(m.shown()["phase"]), switch(on))
+    m.begin("Sorting", STEPS, None)                         # the next run ends the speaking
+    assert m.shown()["dictation"] is None and not m.shown()["mic"]["on"]
+    assert phases == ["loading"]                            # so no page can begin again before it starts
+    assert m.post("/dictation", {}) == (400, "An experiment is being loaded. Try again in a moment.")
+
+
+@pytest.mark.parametrize("was_on", [False, True])
+@pytest.mark.parametrize("meanwhile, told, stays", [
+    (lambda m: m.begin("Sorting", STEPS, None), "An experiment is being loaded. Try again in a moment.", True),
+    (lambda m: m.post("/microphone?on=0"), "The microphone was turned off.", False)])
+def test_nobody_speaks_an_experiment_when_another_starts_or_the_microphone_goes_off_meanwhile(talking, meanwhile, told, stays, was_on):
+    m, run = talking, Run()
+    m.post(f"/microphone?on={int(was_on)}")
+    m.attach(run)
+    run.stop = lambda: threading.Timer(.1, lambda: (meanwhile(m), m.attach(None))).start()
+    assert m.post("/dictation", {}) == (400, told)
+    assert m.shown()["dictation"] is None and m.shown()["mic"]["on"] == (was_on and stays) and not spoken
+
+
+def test_two_pages_that_start_at_once_leave_the_microphone_off(talking):
+    m, run = talking, Run()
+    m.attach(run)
+    run.stop = lambda: threading.Timer(.3, m.attach, [None]).start()
+    with ThreadPoolExecutor(2) as pages:
+        assert [status for status, _ in pages.map(lambda _: m.post("/dictation", {}), range(2))] == [200, 200]
+    m.post("/dictation?end=1")
+    assert not m.shown()["mic"]["on"]
+
+
+def test_what_is_dictated_is_not_sent_to_other_machines(talking):
+    elsewhere = talking.watch(own=False)
+    talking.post("/dictation", {"name": "Seal check"})
+    talking.listener.hear("Verify the seal.")
+    assert talking.shown()["dictation"]["steps"]
+    talking.listener.hear("Save.")
+    talking.show()
+    assert talking.shown()["saved"]["name"] == "Seal check"
+    states = [json.loads(message[5:]) for viewer in (elsewhere, talking.watch(own=False)) for message in viewer.waiting if message[4] == STATE]
+    assert len(states) > 1 and not any(state["dictation"] or state["saved"] for state in states)
+
+
+def test_a_run_that_does_not_end_is_told_and_the_microphone_is_off_again(talking, monkeypatch):
+    m, run = talking, Run()
+    monkeypatch.setattr(web, "ENDS_S", .2)
+    m.attach(run)
+    status, text = m.post("/dictation", {})
+    assert status == 400 and "has not ended yet" in text and m.shown()["dictation"] is None and not m.shown()["mic"]["on"]

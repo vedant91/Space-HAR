@@ -11,6 +11,7 @@ Log format:
 import time
 import json
 import logging
+import threading
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -41,6 +42,7 @@ class ExperimentLogger:
         disambiguator = uuid.uuid4().hex[:6]
         self.session_id = session_id or f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{disambiguator}"
         self.start_time = time.time()
+        self._lock = threading.Lock()         # what the crew says is written from a thread of its own
 
         # Human-readable log
         ts_base = datetime.now().strftime(LOG_FILENAME_FORMAT)
@@ -81,10 +83,11 @@ class ExperimentLogger:
 
     def _write(self, text_line: str, json_entry: dict):
         """Append to both log files."""
-        with open(self.txt_path, "a", encoding="utf-8") as f:
-            f.write(text_line + "\n")
-        with open(self.jsonl_path, "a", encoding="utf-8") as f:
-            f.write(json.dumps(json_entry) + "\n")
+        with self._lock:
+            with open(self.txt_path, "a", encoding="utf-8") as f:
+                f.write(text_line + "\n")
+            with open(self.jsonl_path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(json_entry) + "\n")
 
     def log_step_start(self, step_id: int, step_name: str, confidence: float):
         ts = self._elapsed()
@@ -159,6 +162,12 @@ class ExperimentLogger:
         entry = {"event": "alert", "timestamp": ts, "wall_time": datetime.now().isoformat(),
                  "message": alert_text}
         self._write(text, entry)
+
+    def log_heard(self, words: str, answer: str):
+        """What the crew asked or told the program, and what it answered."""
+        ts = self._elapsed()
+        self._write(f'[{ts}] [CREW]      "{words}"' + (f" Answer: {answer}" if answer else ""),
+                    {"event": "crew_voice", "timestamp": ts, "wall_time": datetime.now().isoformat(), "words": words, "answer": answer})
 
     def log_experiment_start(self, source: Optional[str] = None):
         """source: what the live monitor watches. Tests and simulations have none."""

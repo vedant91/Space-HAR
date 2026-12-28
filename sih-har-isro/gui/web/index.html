@@ -22,6 +22,7 @@
     <button id="camera" type="button" class="main">Use camera</button>
     <button id="again" type="button">Restart</button>
     <button id="stop" type="button">Stop</button>
+    <button id="mic" type="button">Turn on microphone</button>
   </div>
   <button id="full" type="button">Full screen</button>
 </header>
@@ -57,6 +58,7 @@
         </div>
       </div>
       <dl id="facts"></dl>
+      <p id="ask"></p>
     </section>
   </div>
 
@@ -110,6 +112,22 @@
     <ul id="choice" class="rows"></ul>
   </section>
   <section id="chosen" class="panel" aria-live="polite"></section>
+  <section id="spoken" class="panel" aria-labelledby="spoken-head" hidden>
+    <header><h2 id="spoken-head">Speak the experiment</h2><button id="enough" type="button">Stop listening</button></header>
+    <div id="said" role="status"><b id="ears"></b><p id="sentence"></p><p id="reply"></p></div>
+    <h3 id="spoken-name"></h3>
+    <ol id="spoken-steps" class="rows steps"></ol>
+    <h3>You can say</h3>
+    <dl class="hints">
+      <dt>“Open the main box”</dt><dd>A new step. Say one after the other</dd>
+      <dt>“The name is fluid sample”</dt><dd>Its name</dd>
+      <dt>“Help for step 2, turn it slowly”</dt><dd>What the crew hears when it asks for help</dd>
+      <dt>“Change step 2 to close the lid”</dt><dd>Another text for a step</dd>
+      <dt>“Remove step 3”</dt><dd>Take this step out</dd>
+      <dt>“That was wrong”</dt><dd>Take the last change back</dd>
+      <dt>“Save” or “That is all”</dt><dd>Save the experiment and stop listening</dd>
+    </dl>
+  </section>
   <datalist id="known"></datalist>
 </main>
 

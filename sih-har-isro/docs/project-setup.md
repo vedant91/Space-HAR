@@ -43,9 +43,10 @@ similar objects, or occlusion may affect results.
 
 For an instruction such as “Verify the seal is intact”, “Pick up the white box” or
 “Throw the red box into the designated net”, the monitor waits for **Confirm the crew
-did this**. The session log distinguishes crew and model completion. These steps need
-the monitor, not `--headless`. The classification of an examination gesture alone cannot
-establish the result of a check. Write the result as a separate line.
+did this**, or for the crew to [say so](monitor.md#talk-to-it). The session log distinguishes
+crew and model completion. With `--headless` these steps need `--listen`. The classification
+of an examination gesture alone cannot establish the result of a check. Write the result as a
+separate line.
 
 ### Name your own objects (pick, move, place anything)
 
@@ -109,7 +110,7 @@ outcomes crew-confirmed while collecting data.
 
 A project JSON file defines the order of the procedure, the activity classifier to load, and the spoken instructions. The launcher reads it at startup. The built-in BAS procedure is used when the launcher has no project file.
 
-1. Copy [the equipment inspection example](../projects/equipment-inspection.example.json) to a new JSON file. Set its unique project `id`, display `name`, and ordered `steps`. Each step needs a positive integer model label `id` and a `name`. Use an action phrase for the name so the generated speech reads naturally. Set `voice_cue` on a step to use exact wording.
+1. Copy [the equipment inspection example](../projects/equipment-inspection.example.json) to a new JSON file. Set its unique project `id`, display `name`, and ordered `steps`. Each step needs a positive integer model label `id` and a `name`. Use an action phrase for the name so the generated speech reads naturally. Set `voice_cue` on a step to use exact wording. Set `help` on a step to what the crew shall hear when it [asks for help](monitor.md#talk-to-it).
 2. Set `checkpoint` to the trained activity classifier's `.pt` file. Relative paths start at the project file. The checkpoint's `idx_to_label` mapping must cover every step ID. Label `0` can represent idle activity. The file's step order determines the procedure and the numbers spoken aloud.
 3. Launch using that project.
 

@@ -643,7 +643,7 @@ def test_the_web_monitor_records_every_frame_and_shows_the_body(monitor, monkeyp
     monkeypatch.setattr(cv2, "VideoWriter", Recorder)
     monkeypatch.setattr(har_pipeline, "LOCAL_RECORDING_DIR", str(tmp_path))
     page = Monitor(port=0, console=Console(dict(voice=False), file=tmp_path / "settings.json"))
-    monkeypatch.setattr(page, "_send", lambda kind, payload: sent.append((kind, payload)))
+    page.watch(own=True).put = lambda message: sent.append((message[4], message[5:]))
     p.source, p.monitor, p.gui_queue = "clip.mp4", page, page
     page.attach(p)                                        # brings the settings: recording is on
     try:

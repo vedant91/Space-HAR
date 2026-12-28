@@ -7,6 +7,7 @@ Run this file to launch the full system:
     python main.py --share          → others in the network can watch the page too
     python main.py --gui qt         → the older window instead of the page
     python main.py --headless       → no GUI (terminal only)
+    python main.py --listen         → the crew can talk to the program (docs/monitor.md)
     python main.py --stream --stream-host <ip> --stream-port 5000
                                      → also push video to that IP over UDP
     python main.py --cnn-ensemble   → fuse CNN + LSTM predictions (retrain CNN first)
@@ -54,14 +55,14 @@ def run_pipeline(source, headless: bool = False,
                  show_3d_panel: bool = False, viz_3d: str = "blazepose",
                  detector_weights: str | None = None, enable_voice: bool | None = None,
                  project=None, start_step=None, activity_checkpoint=None, pose_track=None,
-                 gui: str = "web", share: bool = False, port: int = 8321, every_frame: bool = False):
+                 gui: str = "web", share: bool = False, port: int = 8321, every_frame: bool = False, listen: bool = False):
     """Launch the real-time HAR inference pipeline."""
     import queue
     import threading
     from config.experiment_config import VOICE_ENABLED
 
     if not headless and gui == "web":
-        run_web(source, project, share, port,
+        run_web(source, project, share, port, listen,
                 given=dict(voice=enable_voice, streaming=enable_streaming, stream_host=stream_host, stream_port=stream_port,
                            camera=None if isinstance(source, str) else source),
                 options=dict(viz_3d=viz_3d, every_frame=every_frame, detector_weights=detector_weights),
@@ -95,6 +96,11 @@ def run_pipeline(source, headless: bool = False,
                            enable_cnn_ensemble=enable_cnn_ensemble,
                            show_3d_panel=show_3d_panel, viz_3d=viz_3d, detector_weights=detector_weights)
 
+    if listen:
+        from pipeline.voice_input import Listener
+        pipeline.voice.listener = Listener(pipeline.hear)
+        pipeline.voice.listener.switch(True)               # it ends with this process
+
     if not use_qt:
         pipeline.run()
         return
@@ -114,7 +120,7 @@ def run_pipeline(source, headless: bool = False,
     pipeline_thread.join()
 
 
-def run_web(source, project, share, port, given, options, built_in, first_only):
+def run_web(source, project, share, port, listen, given, options, built_in, first_only):
     """The pipeline on a web page (gui/monitor.py), one run after the other until somebody stops it with Ctrl-C.
     `given`: settings from the command line. `built_in`: options for the built-in experiment, whose place a project's
     own model takes. `first_only`: options that belong to the first video."""
@@ -124,6 +130,8 @@ def run_web(source, project, share, port, given, options, built_in, first_only):
     from gui.monitor import Monitor
 
     monitor = Monitor(port, share, Console(given), project)
+    if listen:
+        monitor.listener.switch(True)
     print(f"\nMonitor: {monitor.url}" + (f"\nOthers in this network: {monitor.network_url()}" if share else "")
           + "\nClosing the page does not stop the monitoring. Ctrl-C does.\n", flush=True)
     webbrowser.open(monitor.url)
@@ -248,7 +256,7 @@ def print_status() -> bool:
     import shutil
     from config.experiment_config import LSTM_PATH
     from gui.monitor import MESH
-    from pipeline import body3d, voice_alert, yolo_detector, yolo_pose
+    from pipeline import body3d, voice_alert, voice_input, yolo_detector, yolo_pose
     from pipeline.pose_backend import describe as describe_pose_backend
 
     print("\nModels")
@@ -259,6 +267,10 @@ def print_status() -> bool:
         problem = model_problem(Path(path))
         ready &= not problem
         print(f"  {'❌' if problem else '✅'}  {name:<26}{Path(path).name}{f'  {problem}' if problem else ''}")
+
+    absent = voice_input.missing()
+    print(f"  {'➖' if absent else '✅'}  {'Speech recognition':<26}"
+          + (f"Only needed to talk to the program. {absent}" if absent else voice_input.MODEL.name))
 
     pose = describe_pose_backend()
     ready &= pose["usable"]
@@ -330,6 +342,8 @@ Modes:
                              "Otherwise it plays at its own speed and the analysis takes the newest frame, as with a camera")
     parser.add_argument("--voice", action=argparse.BooleanOptionalAction,
                         help="Enable or mute spoken procedure guidance, including headless runs")
+    parser.add_argument("--listen", action="store_true",
+                        help="Turn on the microphone: the crew can ask for help and confirm its steps by voice. The page has a button for it")
     parser.add_argument("--stream",   action="store_true",
                         help="Also push video to --stream-host:--stream-port via ffmpeg")
     parser.add_argument("--stream-host", type=str, default=None,
@@ -381,6 +395,10 @@ Modes:
         sys.exit(0 if print_status() else 1)
 
     elif args.mode == "pipeline":
+        if args.listen:
+            from pipeline.voice_input import missing
+            if absent := missing():
+                parser.error(absent)
         project = None
         if args.project:
             from config.project import load_project
@@ -393,8 +411,8 @@ Modes:
                     from gui.qt_dashboard import Dashboard
                 except ImportError:
                     parser.error("Crew confirmation requires PyQt6. Install the project GUI dependencies.")
-            if args.headless and any(step.get("manual") for step in project.steps):
-                parser.error("Crew-confirmed steps require the dashboard. Remove --headless.")
+            if args.headless and not args.listen and any(step.get("manual") for step in project.steps):
+                parser.error("Crew-confirmed steps need the page, so remove --headless, or a microphone: add --listen.")
             if not project.checkpoint.is_file():
                 parser.error(f"Project checkpoint is missing at {project.checkpoint}. Train it first.")
             if args.cnn_ensemble:
@@ -418,7 +436,7 @@ Modes:
                     show_3d_panel=args.show_3d_panel, viz_3d=args.viz_3d,
                     detector_weights=args.detector_weights, enable_voice=args.voice, project=project, start_step=args.start_step,
                     activity_checkpoint=args.activity_checkpoint, pose_track=args.pose_track,
-                    gui=args.gui, share=args.share, port=args.port, every_frame=args.every_frame)
+                    gui=args.gui, share=args.share, port=args.port, every_frame=args.every_frame, listen=args.listen)
 
     elif args.mode == "train":
         run_training()
